@@ -9020,7 +9020,7 @@ body,
   color: var(--wx-text);
 }
 
-/* ===== 移动端微信风格 (.wx-mobile) ===== */
+/* ===== Mobile WeChat-style theme (.wx-mobile) ===== */
 .wx-mobile {
   --wx-mob-bg: #ededed;
   --wx-mob-bar: #ededed;
@@ -9218,7 +9218,7 @@ body,
   color: var(--wx-mob-muted);
 }
 
-/* 微信底部导航栏 */
+/* Mobile bottom navigation bar */
 .wx-mobile .mobile-bottom-nav {
   background: var(--wx-mob-composer-bg);
   border-top: 1px solid var(--wx-mob-divider);
@@ -9237,7 +9237,7 @@ body,
   font-weight: 600;
 }
 
-/* 微信联系人页 & 我的页分组块 */
+/* Contacts & Me tab section blocks */
 .wx-mobile .qq-group-list {
   padding: 0 0 18px;
   gap: 8px;
@@ -9334,7 +9334,7 @@ body,
   background: var(--wx-mob-hover);
 }
 
-/* 微信移动端聊天页（单聊 & 群聊） */
+/* Mobile chat view (direct & group chat) */
 .wx-mobile .wx-mob-chat-header,
 .wx-mobile .wx-mob-group-header {
   background: var(--wx-mob-bar);

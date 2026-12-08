@@ -580,7 +580,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     mainWebView = nil
 
     guard let uuid = UUID(uuidString: spec.uuid) else {
-      AccountSessionCoordinator.shared.emitSessionFailed(spec: spec, reason: "iOS 多资料隔离初始化失败")
+      AccountSessionCoordinator.shared.emitSessionFailed(spec: spec, reason: "Failed to initialize iOS multi-profile isolation")
       dismiss(animated: true)
       return
     }
@@ -752,13 +752,13 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       return
     }
     if AccountSessionCoordinator.shared.isGoogleOAuthHost(url) && !currentSpec.allowedHosts.contains("*") {
-      if currentSpec.providerId != "muse" {
+      if currentSpec.providerId != "muse" && currentSpec.providerId != "flow" {
         if webView === popupWebView {
           closePopupWebView()
         }
         AccountSessionCoordinator.shared.emitExternalAuthUnavailable(
           spec: currentSpec,
-          reason: "iOS 内置窗口暂不支持 Google OAuth，请使用 Chrome 登录后导入 Cookie",
+          reason: "iOS in-app WebView does not support Google OAuth; sign in with Chrome and import cookies instead",
           url: url.absoluteString
         )
         decisionHandler(.cancel)
@@ -766,7 +766,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       }
     }
     if AccountSessionCoordinator.shared.hostMatchesAllowed(url, allowedHosts: currentSpec.allowedHosts)
-      || (currentSpec.providerId == "muse" && AccountSessionCoordinator.shared.isGoogleAuthSupportHost(url)) {
+      || ((currentSpec.providerId == "muse" || currentSpec.providerId == "flow")
+        && AccountSessionCoordinator.shared.isGoogleAuthSupportHost(url)) {
       if webView === popupWebView, let host = url.host {
         popupDomainLabel.text = "🔒 \(host)"
       }
@@ -791,7 +792,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       persistLegacyCookiesIfNeeded()
       runProbeTick()
     }
-    if currentSpec.providerId == "muse", AccountSessionCoordinator.shared.isGoogleOAuthHost(webView.url) {
+    if (currentSpec.providerId == "muse" || currentSpec.providerId == "flow"),
+       AccountSessionCoordinator.shared.isGoogleOAuthHost(webView.url) {
       let checkJs = "(() => { const t = (document.body?.innerText || '').toLowerCase(); return t.includes('disallowed_useragent') || t.includes('403. that’s an error') || t.includes(\"403. that's an error\"); })()"
       webView.evaluateJavaScript(checkJs) { [weak self] result, _ in
         guard let self = self, (result as? Bool) == true else { return }
@@ -801,7 +803,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
           }
           AccountSessionCoordinator.shared.emitExternalAuthUnavailable(
             spec: self.currentSpec,
-            reason: "Google 安全策略禁止内置页授权，请改用邮箱/验证码登录，或在电脑端登录后同步登录态",
+            reason: "Google security policy blocks embedded WebView sign-in; use email/verification code instead or sync your session from desktop",
             url: nil
           )
         }
@@ -830,7 +832,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     if !committedSent {
       AccountSessionCoordinator.shared.emitSessionFailed(
         spec: currentSpec,
-        reason: "页面加载失败: \(nsErr.localizedDescription)"
+        reason: "Page failed to load: \(nsErr.localizedDescription)"
       )
     }
   }
@@ -844,10 +846,11 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     if let target = navigationAction.request.url,
        AccountSessionCoordinator.shared.isGoogleOAuthHost(target),
        !currentSpec.allowedHosts.contains("*"),
-       currentSpec.providerId != "muse" {
+       currentSpec.providerId != "muse",
+       currentSpec.providerId != "flow" {
       AccountSessionCoordinator.shared.emitExternalAuthUnavailable(
         spec: currentSpec,
-        reason: "iOS 内置窗口暂不支持 Google OAuth，请使用 Chrome 登录后导入 Cookie",
+        reason: "iOS in-app WebView does not support Google OAuth; sign in with Chrome and import cookies instead",
         url: target.absoluteString
       )
       return nil
@@ -1049,9 +1052,9 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       const hhmm = pad(d.getHours()) + ':' + pad(d.getMinutes());
       const now = new Date();
       const diffDays = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 86400000);
-      if (diffDays === 0) return '今天 ' + hhmm + ' 重置';
-      if (diffDays === 1) return '明天 ' + hhmm + ' 重置';
-      return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hhmm + ' 重置';
+      if (diffDays === 0) return 'Resets today at ' + hhmm;
+      if (diffDays === 1) return 'Resets tomorrow at ' + hhmm;
+      return 'Resets ' + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hhmm;
     };
     const mapHarkSub = (node) => {
       if (!(location.hostname || '').toLowerCase().endsWith('hark.com')) return null;
@@ -1069,19 +1072,19 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
           const monthlyPct = hasMonthly ? Math.max(0, Math.min(100, Math.round((meters.poolUsed / meters.poolLimit) * 100))) : null;
           if (hasDaily) {
             return {
-              planLabel: shortPlan ? (shortPlan + ' · 每日') : '每日上限',
-              planValue: '已使用 ' + dailyPct + '%',
+              planLabel: shortPlan ? (shortPlan + ' · Daily') : 'Daily Limit',
+              planValue: dailyPct + '% used',
               planSubtext: formatHarkReset(meters.dailyResetsAt),
               planUsedPercent: dailyPct,
-              extraLabel: hasMonthly ? '每月上限' : null,
-              extraValue: hasMonthly ? ('已使用 ' + monthlyPct + '%') : null,
+              extraLabel: hasMonthly ? 'Monthly Limit' : null,
+              extraValue: hasMonthly ? (monthlyPct + '% used') : null,
               extraSubtext: hasMonthly ? formatHarkReset(meters.poolResetsAt) : null,
               extraUsedPercent: monthlyPct
             };
           }
           return {
-            planLabel: shortPlan ? (shortPlan + ' · 每月') : '每月上限',
-            planValue: '已使用 ' + monthlyPct + '%',
+            planLabel: shortPlan ? (shortPlan + ' · Monthly') : 'Monthly Limit',
+            planValue: monthlyPct + '% used',
             planSubtext: formatHarkReset(meters.poolResetsAt),
             planUsedPercent: monthlyPct,
             extraLabel: null, extraValue: null, extraSubtext: null, extraUsedPercent: null
@@ -1100,7 +1103,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       if (!('state' in u) && !('percentUsed' in u) && !('percent_used' in u) && !('quotaStatus' in u) && !('quota_status' in u)) return null;
       const subType = s.subscriptionType || s.subscription_type || '';
       const tierName = (s.tier && typeof s.tier.name === 'string' && s.tier.name.trim()) || '';
-      const planLabel = (typeof s.usageRowLabel === 'string' && s.usageRowLabel.trim()) || (typeof s.usage_row_label === 'string' && s.usage_row_label.trim()) || tierName || (subType === 'PAID' ? '订阅版' : subType === 'FREE' ? '免费版' : '基础额度');
+      const planLabel = (typeof s.usageRowLabel === 'string' && s.usageRowLabel.trim()) || (typeof s.usage_row_label === 'string' && s.usage_row_label.trim()) || tierName || (subType === 'PAID' ? 'Paid Plan' : subType === 'FREE' ? 'Free Plan' : 'Basic Plan');
       const rawPct = typeof u.percentUsed === 'number' ? u.percentUsed : u.percent_used;
       const qStatus = u.quotaStatus || u.quota_status || '';
       let planUsedPercent = null;
@@ -1110,19 +1113,19 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         planUsedPercent = 100;
       }
       const rawVal = (typeof s.usageRowValueLabel === 'string' && s.usageRowValueLabel.trim()) || (typeof s.usage_row_value_label === 'string' && s.usage_row_value_label.trim()) || '';
-      const planValue = rawVal || (u.state === 'UNLIMITED' ? '无限额度' : planUsedPercent !== null ? ('已使用 ' + planUsedPercent + '%') : qStatus === 'DEPLETED' ? '已用尽' : '额度充足');
+      const planValue = rawVal || (u.state === 'UNLIMITED' ? 'Unlimited Quota' : planUsedPercent !== null ? (planUsedPercent + '% used') : qStatus === 'DEPLETED' ? 'Exhausted' : 'Sufficient Quota');
       let planSubtext = (typeof s.statusSubtitle === 'string' && s.statusSubtitle.trim()) || (typeof s.status_subtitle === 'string' && s.status_subtitle.trim()) || null;
       const topupVal = (typeof s.topupRowValueLabel === 'string' && s.topupRowValueLabel.trim()) || (typeof s.topup_row_value_label === 'string' && s.topup_row_value_label.trim()) || '';
       const topupBal = typeof s.topupBalance === 'number' ? s.topupBalance : s.topup_balance;
       const topupTot = typeof s.topupTotal === 'number' ? s.topupTotal : s.topup_total;
       let extraLabel = null, extraValue = null, extraSubtext = null, extraUsedPercent = null;
       if (topupVal || (typeof topupTot === 'number' && topupTot > 0)) {
-        extraLabel = (typeof s.topupRowLabel === 'string' && s.topupRowLabel.trim()) || '额外的使用额度';
+        extraLabel = (typeof s.topupRowLabel === 'string' && s.topupRowLabel.trim()) || 'Extra Usage';
         if (typeof topupTot === 'number' && topupTot > 0 && typeof topupBal === 'number') {
           extraUsedPercent = Math.max(0, Math.min(100, Math.round(((topupTot - topupBal) / topupTot) * 100)));
         }
-        extraValue = topupVal || (extraUsedPercent !== null ? ('已使用 ' + extraUsedPercent + '%') : null);
-        extraSubtext = '从不过期';
+        extraValue = topupVal || (extraUsedPercent !== null ? (extraUsedPercent + '% used') : null);
+        extraSubtext = 'Never expires';
       }
       return { planLabel, planValue, planSubtext, planUsedPercent, extraLabel, extraValue, extraSubtext, extraUsedPercent };
     };

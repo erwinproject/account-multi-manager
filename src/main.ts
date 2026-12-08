@@ -598,19 +598,19 @@ const PROVIDER_LOGOS: Record<string, ProviderLogoSpec> = {
 
 const GROUP_SKILL_PRESETS: Array<Omit<GroupSharedSkill, "id" | "enabled">> = [
   {
-    name: "极致简洁中文",
-    description: "约束各成员直接给结论和关键点，禁止寒暄和铺垫。",
-    content: "统一使用简体中文回复；直接给结论、关键依据和可执行方案，禁止客套和冗余铺垫。",
+    name: "Ultra-Concise",
+    description: "Require every member to lead with conclusions and key points without filler.",
+    content: "Respond concisely with direct conclusions, key supporting rationale, and actionable steps; avoid pleasantries and filler.",
   },
   {
-    name: "架构与风险评审",
-    description: "从稳定性、边界情况、安全性和性能四个维度输出意见。",
-    content: "分析技术方案时优先检查边界情况、并发竞争、权限安全与资源占用，明确指出取舍与潜在风险。",
+    name: "Architecture & Risk Review",
+    description: "Evaluate proposals across reliability, edge cases, security, and performance.",
+    content: "When analyzing technical proposals, prioritize edge cases, concurrency races, permission security, and resource usage, explicitly noting trade-offs and risks.",
   },
   {
-    name: "交叉事实核查",
-    description: "要求先指出前序发言或前提中的漏洞，再补充新结论。",
-    content: "若共享上下文或前序成员发言存在矛盾、假设漏洞或遗漏，请先指出修正，再给出补充判断。",
+    name: "Cross Fact-Check",
+    description: "Point out flaws in prior messages or assumptions before adding new conclusions.",
+    content: "If shared context or prior member replies contain contradictions, flawed assumptions, or omissions, point them out and correct them before giving your assessment.",
   },
 ];
 
@@ -642,7 +642,7 @@ const EXTERNAL_AGENT_PRESETS: Array<{
     args: "",
   },
   {
-    label: "Ollama 本地",
+    label: "Ollama Local",
     kind: "openai_api",
     name: "Ollama-Qwen",
     baseUrl: "http://127.0.0.1:11434/v1",
@@ -1497,7 +1497,7 @@ function dismissDesktopNoticeNow(): void {
 
 function scheduleDesktopNoticeDismiss(text: string): void {
   clearDesktopNoticeTimer();
-  const isErr = /失败|错误|异常|拒绝|无法|失效|超时/.test(text);
+  const isErr = /失败|错误|异常|拒绝|无法|失效|超时|\b(?:fail(?:ed)?|error|invalid|denied|unable|expired|timed?\s*out|missing|cannot|conflict|blocked|rejected)\b/i.test(text);
   const delayMs = isErr ? 5000 : 2800;
   desktopNoticeTimer = window.setTimeout(() => {
     desktopNoticeTimer = undefined;
@@ -1526,7 +1526,7 @@ function syncDesktopNoticeAutoDismiss(state: ManagerSnapshot): void {
 function renderDesktopNoticeToast(state: ManagerSnapshot): string {
   const text = state.notice?.trim();
   if (!text) return "";
-  const isErr = /失败|错误|异常|拒绝|无法|失效|超时/.test(text);
+  const isErr = /失败|错误|异常|拒绝|无法|失效|超时|\b(?:fail(?:ed)?|error|invalid|denied|unable|expired|timed?\s*out|missing|cannot|conflict|blocked|rejected)\b/i.test(text);
   return `
     <div id="wx-top-toast" class="wx-top-toast ${isErr ? "is-error" : "is-info"}" role="status" aria-live="polite">
       <span class="wx-top-toast-dot" aria-hidden="true"></span>
@@ -1999,7 +1999,7 @@ async function openCommunityModal(force = false): Promise<void> {
 }
 
 function renderAppLogoSvg(className: string): string {
-  return `<svg class="${className}" viewBox="0 0 512 512" aria-label="叠号" role="img"><rect x="20" y="20" width="472" height="472" rx="112" fill="#1556E8"/><rect x="127" y="130" width="302" height="210" rx="36" fill="#65DED0"/><rect x="83" y="172" width="302" height="210" rx="36" fill="#F7FAFF"/><circle cx="234" cy="247" r="33" fill="#1556E8"/><path d="M 167 333 C 167 308 190 290 220 290 H 248 C 278 290 301 308 301 333 Q 301 342 292 342 H 176 Q 167 342 167 333 Z" fill="#1556E8"/></svg>`;
+  return `<svg class="${className}" viewBox="0 0 512 512" aria-label="Multi Agent" role="img"><rect x="20" y="20" width="472" height="472" rx="112" fill="#1556E8"/><rect x="127" y="130" width="302" height="210" rx="36" fill="#65DED0"/><rect x="83" y="172" width="302" height="210" rx="36" fill="#F7FAFF"/><circle cx="234" cy="247" r="33" fill="#1556E8"/><path d="M 167 333 C 167 308 190 290 220 290 H 248 C 278 290 301 308 301 333 Q 301 342 292 342 H 176 Q 167 342 167 333 Z" fill="#1556E8"/></svg>`;
 }
 
 function renderDesktopLeftRail(state: ManagerSnapshot): string {
@@ -3455,13 +3455,11 @@ function resolveQuotaState(acc: AccountRecord): {
     const planVal = d.planValue || "";
     const planDepleted =
       (planUsed !== null && planUsed >= 100) ||
-      planVal.includes("用尽") ||
-      planVal.includes("DEPLETED");
+      /用尽|耗尽|已满|exhausted|quota reached|depleted|0 left/i.test(planVal);
     const planLow =
       !planDepleted &&
       ((planUsed !== null && planUsed >= 85) ||
-        planVal.includes("偏低") ||
-        planVal.includes("LOW"));
+        /偏低|\blow\b/i.test(planVal));
     const hasExtra = Boolean(
       d.extraLabel || d.extraValue || d.extraUsedPercent !== null
     );
@@ -3470,16 +3468,13 @@ function resolveQuotaState(acc: AccountRecord): {
     const extraDepleted =
       hasExtra &&
       ((extraUsed !== null && extraUsed >= 100) ||
-        extraVal.includes("用尽") ||
-        extraVal.includes("耗尽") ||
-        extraVal.includes("DEPLETED") ||
+        /用尽|耗尽|已满|exhausted|quota reached|depleted|0 left/i.test(extraVal) ||
         /剩余\s*0(\s|个|口|$)/.test(extraVal));
     const extraLow =
       hasExtra &&
       !extraDepleted &&
       ((extraUsed !== null && extraUsed >= 85) ||
-        extraVal.includes("偏低") ||
-        extraVal.includes("LOW"));
+        /偏低|\blow\b/i.test(extraVal));
     const extraIsCap = Boolean(d.extraLabel && /月|周|monthly|weekly/i.test(d.extraLabel));
 
     if (extraIsCap) {
@@ -3521,12 +3516,12 @@ function resolveQuotaState(acc: AccountRecord): {
     return { status: "normal", label: "", extraDepleted };
   }
 
-  if (acc.quotaPercent === 0 || Boolean(acc.quotaText?.includes("用尽"))) {
+  if (acc.quotaPercent === 0 || /用尽|exhausted|quota reached|depleted|0 left/i.test(acc.quotaText ?? "")) {
     return { status: "critical", label: t("用尽"), extraDepleted: false };
   }
   if (
     (typeof acc.quotaPercent === "number" && acc.quotaPercent <= 15) ||
-    Boolean(acc.quotaText?.includes("偏低"))
+    /偏低|\blow\b/i.test(acc.quotaText ?? "")
   ) {
     return { status: "low", label: t("偏低"), extraDepleted: false };
   }
@@ -3625,7 +3620,7 @@ function formatShortExtraText(
   const pctPart =
     typeof detail.extraUsedPercent === "number"
       ? `${detail.extraUsedPercent}%`
-      : parsed.main.replace(/^已使用\s*/, "").trim();
+      : parsed.main.replace(/^已使用\s*/, "").replace(/\s*used$/i, "").trim();
   const notePart = parsed.note
     ? parsed.note
         .replace(/^剩余\s*/, "余 ")
@@ -4403,7 +4398,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                   .map((acc) => {
                     const key = `${acc.providerId}:${acc.uuid}`;
                     const checked = selectedKeySet.has(key.toLowerCase());
-                    const providerLabel = acc.providerId === "muse" ? "Muse" : acc.providerId === "hark" ? "Hark" : acc.providerId === "cue" ? "Cue" : acc.providerId === "xiaodou" ? "小豆" : acc.providerId === "dot" ? "Dot" : acc.providerId === "flow" ? "Flow" : acc.providerId;
+                    const providerLabel = acc.providerId === "muse" ? "Muse" : acc.providerId === "hark" ? "Hark" : acc.providerId === "cue" ? "Cue" : acc.providerId === "xiaodou" ? "Xiaodou" : acc.providerId === "dot" ? "Dot" : acc.providerId === "flow" ? "Flow" : acc.providerId;
                     const authLabel = acc.authState === "authenticated" ? t("已登录") : t("未登录");
                     return `
                       <label class="sync-account-pick-item">
@@ -5430,13 +5425,13 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         const cls = result.latencyMs < 300 ? "fast" : result.latencyMs <= 1000 ? "medium" : "slow";
         return `<span class="pool-sub-latency ${cls}" title="${escapeHtml(result.message || `${result.latencyMs}ms`)}">${result.latencyMs}ms</span>`;
       }
-      const shortErr = /403|451|受限|封锁|拦截/.test(result.message)
+      const shortErr = /403|451|受限|封锁|拦截|blocked|restricted|forbidden/i.test(result.message)
         ? t("受限")
-        : /429|限流/.test(result.message)
+        : /429|限流|rate.?limit/i.test(result.message)
           ? t("限流")
-          : /407|鉴权/.test(result.message)
+          : /407|鉴权|\bauth/i.test(result.message)
             ? t("鉴权")
-            : /timeout|超时/i.test(result.message)
+            : /timeout|timed?\s*out|超时/i.test(result.message)
               ? t("超时")
               : t("失败");
       return `<span class="pool-sub-latency err" title="${escapeHtml(result.message)}">${shortErr}</span>`;
@@ -6122,11 +6117,11 @@ function renderAccountRowHtml(
       : t("正在同步额度明细…");
     const quotaLabel = acc.quotaText ?? fallbackLabel;
     const isEmpty =
-      acc.quotaPercent === 0 || Boolean(acc.quotaText?.includes("用尽"));
+      acc.quotaPercent === 0 || /用尽|exhausted|quota reached|depleted|0 left/i.test(acc.quotaText ?? "");
     const isLow =
       !isEmpty &&
       ((typeof acc.quotaPercent === "number" && acc.quotaPercent <= 20) ||
-        Boolean(acc.quotaText?.includes("偏低")));
+        /偏低|\blow\b/i.test(acc.quotaText ?? ""));
     const subClass = isEmpty
       ? "account-sub quota-empty"
       : isLow
@@ -6166,7 +6161,7 @@ function renderAccountRowHtml(
     !hasPageError &&
     acc.authState === "authenticated" &&
     acc.autoAlias &&
-    acc.alias === "已登录账号";
+    (acc.alias === "Signed-in Account" || acc.alias === "已登录账号");
 
   return `
     <div class="${rowClass}" data-provider-id="${escapeHtml(acc.providerId)}" data-switch-uuid="${escapeHtml(acc.uuid)}" ${!isMobile && canReorder ? `draggable="true"` : ""}>
@@ -6526,7 +6521,7 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
 
   return `
     <div class="mobile-im-header wx-mob-header">
-      <div class="mobile-im-title">叠号</div>
+      <div class="mobile-im-title">Multi Agent</div>
       <div class="mobile-im-header-actions">
         <button id="mobile-quick-menu-btn" class="ghost-icon-btn mobile-plus-btn" type="button" title="${tHtml("快捷菜单")}" aria-label="${tHtml("快捷菜单")}">${ICON_PLUS}</button>
       </div>
@@ -6756,7 +6751,7 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
         <div class="me-profile-card">
           ${renderAppLogoSvg("me-profile-logo")}
           <div class="me-profile-meta">
-            <div class="me-profile-name">叠号</div>
+            <div class="me-profile-name">Multi Agent</div>
             <div class="me-profile-sub">${tHtml("{0} 个账号 · {1} 个群聊 · {2} 个 API/CLI", state.accounts.length, state.groupChats.length, extCount)}</div>
           </div>
         </div>
@@ -7433,7 +7428,7 @@ function renderNativeDirectStageCard(
         ]
           .filter(Boolean)
           .join(" · ")
-      : acc.quotaText && acc.quotaText !== "协议已连接"
+      : acc.quotaText && acc.quotaText !== "Protocol connected" && acc.quotaText !== "协议已连接"
         ? acc.quotaText
         : "";
     const cueQuotaTitle = acc.quotaDetail?.extraSubtext || cueQuotaLabel;
@@ -8018,7 +8013,7 @@ function memberProviderTag(providerId: string): string {
   if (providerId === "muse") return "Muse";
   if (providerId === "hark") return "Hark";
   if (providerId === "cue") return "Cue";
-  if (providerId === "xiaodou") return "小豆";
+  if (providerId === "xiaodou") return "Xiaodou";
   if (providerId === "dot") return "Dot";
   if (providerId === "flow") return "Flow";
   if (providerId === "api") return "API";
@@ -9887,7 +9882,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (!msg || !msg.content.trim()) return;
       const prefix =
         msg.role === "user"
-          ? "[用户]"
+          ? "[User]"
           : `[${resolveGroupMessageSenderName(state, msg)}]`;
       await callCommand("append_group_shared_context", {
         groupId: state.activeGroupId,
@@ -10033,10 +10028,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     const round = getLatestRoundCompletedReplies(state, activeGroup);
     if (!round) return;
     const head = round.userText
-      ? `已有结论（议题：${round.userText.replace(/\s+/g, " ").slice(0, 80)}）`
-      : "已有结论";
+      ? `Existing Conclusions (Topic: ${round.userText.replace(/\s+/g, " ").slice(0, 80)})`
+      : "Existing Conclusions";
     const lines = round.replies.map(
-      (r, i) => `- 观点${i + 1}: ${r.text.replace(/\s+/g, " ").slice(0, 280)}`
+      (r, i) => `- Point ${i + 1}: ${r.text.replace(/\s+/g, " ").slice(0, 280)}`
     );
     const snippet = `${head}\n${lines.join("\n")}`.slice(0, 1800);
     await callCommand("append_group_shared_context", {
@@ -10407,7 +10402,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           {
             label: t("全体成员"),
             sub: t("向全部有效成员转发"),
-            insert: getLanguage() === "en" ? "all" : "全体成员",
+            insert: getLanguage() === "zh-CN" ? "全体成员" : "all",
           },
           ...groupByMemberCategory(
             state,
@@ -12517,7 +12512,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const attachBlock = textFiles
         .map((f) => {
           const ext = f.name.includes(".") ? f.name.split(".").pop()?.toLowerCase() ?? "text" : "text";
-          return `[附件: ${f.name}]\n\`\`\`${ext}\n${(f.textContent ?? "").trimEnd()}\n\`\`\``;
+          return `[Attachment: ${f.name}]\n\`\`\`${ext}\n${(f.textContent ?? "").trimEnd()}\n\`\`\``;
         })
         .join("\n\n");
       const text = [baseText, attachBlock].filter(Boolean).join("\n\n");

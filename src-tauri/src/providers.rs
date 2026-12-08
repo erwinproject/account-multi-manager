@@ -146,7 +146,7 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         name: "Muse · Meta".to_string(),
         short_name: "Muse".to_string(),
         enabled: true,
-        status_text: "已启用".to_string(),
+        status_text: "Enabled".to_string(),
         entry_url: "https://muse.ai/".to_string(),
         homepage_url: "https://muse.ai/".to_string(),
         callback_origins: vec![
@@ -180,7 +180,7 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         name: "Hark".to_string(),
         short_name: "Hark".to_string(),
         enabled: true,
-        status_text: "已启用".to_string(),
+        status_text: "Enabled".to_string(),
         entry_url: "https://app.hark.com/".to_string(),
         homepage_url: "https://hark.com/".to_string(),
         callback_origins: vec![
@@ -207,7 +207,7 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         name: "Cue · Manus".to_string(),
         short_name: "Cue".to_string(),
         enabled: true,
-        status_text: "已启用".to_string(),
+        status_text: "Enabled".to_string(),
         entry_url: "https://cue.im/login?from=desktop&type=signIn&desktopAgents=1&redirectUrl=https%3A%2F%2Fcue.im%2Flogin-success%3FdesktopAgents%3D1%26agentsScheme%3Dcuedev".to_string(),
         homepage_url: "https://cue.im/".to_string(),
         callback_origins: vec![
@@ -236,10 +236,10 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
     ProviderSpec {
       info: ProviderInfo {
         id: ProviderId::xiaodou(),
-        name: "小豆 · 豆包".to_string(),
-        short_name: "小豆".to_string(),
+        name: "Xiaodou · Doubao".to_string(),
+        short_name: "Xiaodou".to_string(),
         enabled: true,
-        status_text: "已启用".to_string(),
+        status_text: "Enabled".to_string(),
         entry_url: "https://www.doubao.com/".to_string(),
         homepage_url: "https://www.doubao.com/".to_string(),
         callback_origins: vec![
@@ -274,7 +274,7 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         name: "ChatGPT · Dot".to_string(),
         short_name: "Dot".to_string(),
         enabled: true,
-        status_text: "已启用".to_string(),
+        status_text: "Enabled".to_string(),
         entry_url: "https://chatgpt.com/dots".to_string(),
         homepage_url: "https://chatgpt.com/dots".to_string(),
         callback_origins: vec![
@@ -309,7 +309,7 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         name: "Flow · Google".to_string(),
         short_name: "Flow".to_string(),
         enabled: true,
-        status_text: "已启用".to_string(),
+        status_text: "Enabled".to_string(),
         entry_url: "https://flow.google.com/".to_string(),
         homepage_url: "https://flow.google.com/".to_string(),
         callback_origins: vec![
@@ -329,6 +329,7 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         "googleusercontent.com".to_string(),
         "gstatic.com".to_string(),
         "withgoogle.com".to_string(),
+        "accounts.youtube.com".to_string(),
       ],
     },
   ]
@@ -375,7 +376,7 @@ pub fn sync_custom_providers(records: &[crate::storage::CustomProviderRecord]) {
           name: rec.name.trim().to_string(),
           short_name,
           enabled: true,
-          status_text: "自定义站点".to_string(),
+          status_text: "Custom Site".to_string(),
           entry_url: parsed.to_string(),
           homepage_url: origin.clone(),
           callback_origins: vec![origin],
@@ -475,7 +476,7 @@ pub fn classify_top_level_url(spec: &ProviderSpec, url: &Url, allow_blank: bool)
   let Some(host) = url.host_str() else {
     return NavigationDecision::Deny;
   };
-  if host_matches(host, "accounts.google.com") {
+  if host_matches(host, "accounts.google.com") && !spec.info.id.is_flow() {
     return NavigationDecision::ExternalGoogleOAuth;
   }
   if spec
@@ -523,16 +524,18 @@ mod tests {
   }
 
   #[test]
-  fn flow_navigation_allows_flow_and_intercepts_google_accounts() {
+  fn flow_navigation_allows_flow_and_google_accounts() {
     let spec = resolve_provider(&ProviderId::flow()).expect("flow provider spec should resolve");
+    let muse = resolve_provider(&ProviderId::muse()).expect("muse provider spec should resolve");
     let flow_url = Url::parse("https://flow.google.com/").unwrap();
     let labs_url = Url::parse("https://labs.google/fx/tools/flow").unwrap();
     let accounts_url = Url::parse("https://accounts.google.com/ServiceLogin").unwrap();
 
     assert_eq!(classify_top_level_url(&spec, &flow_url, false), NavigationDecision::AllowHttps);
     assert_eq!(classify_top_level_url(&spec, &labs_url, false), NavigationDecision::AllowHttps);
+    assert_eq!(classify_top_level_url(&spec, &accounts_url, false), NavigationDecision::AllowHttps);
     assert_eq!(
-      classify_top_level_url(&spec, &accounts_url, false),
+      classify_top_level_url(&muse, &accounts_url, false),
       NavigationDecision::ExternalGoogleOAuth
     );
   }
