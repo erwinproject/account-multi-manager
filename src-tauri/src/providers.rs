@@ -27,6 +27,10 @@ impl ProviderId {
     Self("dot".to_string())
   }
 
+  pub fn flow() -> Self {
+    Self("flow".to_string())
+  }
+
   pub fn api() -> Self {
     Self("api".to_string())
   }
@@ -59,6 +63,10 @@ impl ProviderId {
     self.0 == "dot"
   }
 
+  pub fn is_flow(&self) -> bool {
+    self.0 == "flow"
+  }
+
   pub fn is_api(&self) -> bool {
     self.0 == "api"
   }
@@ -73,7 +81,7 @@ impl ProviderId {
   }
 
   pub fn is_builtin(&self) -> bool {
-    self.is_muse() || self.is_hark() || self.is_cue() || self.is_xiaodou() || self.is_dot()
+    self.is_muse() || self.is_hark() || self.is_cue() || self.is_xiaodou() || self.is_dot() || self.is_flow()
   }
 
   pub fn is_custom(&self) -> bool {
@@ -87,6 +95,7 @@ impl ProviderId {
       || clean == "cue"
       || clean == "xiaodou"
       || clean == "dot"
+      || clean == "flow"
       || clean == "api"
       || clean == "cli"
     {
@@ -294,6 +303,34 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         "idmsa.apple.com".to_string(),
       ],
     },
+    ProviderSpec {
+      info: ProviderInfo {
+        id: ProviderId::flow(),
+        name: "Flow · Google".to_string(),
+        short_name: "Flow".to_string(),
+        enabled: true,
+        status_text: "已启用".to_string(),
+        entry_url: "https://flow.google.com/".to_string(),
+        homepage_url: "https://flow.google.com/".to_string(),
+        callback_origins: vec![
+          "https://flow.google.com".to_string(),
+          "https://labs.google".to_string(),
+          "https://labs.google.com".to_string(),
+        ],
+        verified_methods: vec!["google".to_string(), "cookie".to_string()],
+        is_custom: false,
+      },
+      allowed_hosts: vec![
+        "flow.google.com".to_string(),
+        "labs.google".to_string(),
+        "labs.google.com".to_string(),
+        "google.com".to_string(),
+        "googleapis.com".to_string(),
+        "googleusercontent.com".to_string(),
+        "gstatic.com".to_string(),
+        "withgoogle.com".to_string(),
+      ],
+    },
   ]
 }
 
@@ -463,4 +500,40 @@ pub fn is_verified_callback_origin(spec: &ProviderSpec, url: &Url) -> bool {
     .callback_origins
     .iter()
     .any(|allowed| allowed.eq_ignore_ascii_case(&origin))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn flow_provider_id_parses_as_builtin() {
+    let parsed = ProviderId::parse("flow").expect("flow provider id should parse");
+    assert_eq!(parsed, ProviderId::flow());
+    assert!(parsed.is_flow());
+    assert!(parsed.is_builtin());
+  }
+
+  #[test]
+  fn resolve_flow_provider_uses_flow_google_entry_url() {
+    let spec = resolve_provider(&ProviderId::flow()).expect("flow provider spec should resolve");
+    assert_eq!(spec.info.entry_url, "https://flow.google.com/");
+    assert_eq!(spec.info.short_name, "Flow");
+    assert!(!spec.info.is_custom);
+  }
+
+  #[test]
+  fn flow_navigation_allows_flow_and_intercepts_google_accounts() {
+    let spec = resolve_provider(&ProviderId::flow()).expect("flow provider spec should resolve");
+    let flow_url = Url::parse("https://flow.google.com/").unwrap();
+    let labs_url = Url::parse("https://labs.google/fx/tools/flow").unwrap();
+    let accounts_url = Url::parse("https://accounts.google.com/ServiceLogin").unwrap();
+
+    assert_eq!(classify_top_level_url(&spec, &flow_url, false), NavigationDecision::AllowHttps);
+    assert_eq!(classify_top_level_url(&spec, &labs_url, false), NavigationDecision::AllowHttps);
+    assert_eq!(
+      classify_top_level_url(&spec, &accounts_url, false),
+      NavigationDecision::ExternalGoogleOAuth
+    );
+  }
 }

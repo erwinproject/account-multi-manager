@@ -612,6 +612,11 @@ body,
   color: #1677ff;
 }
 
+.avatar.flow {
+  background: #e8f0fe;
+  color: #1a73e8;
+}
+
 .avatar.pending-identity {
   background: #f1f5f9;
   color: #64748b;
@@ -2673,6 +2678,11 @@ body,
 :root[data-theme="dark"] .avatar.xiaodou {
   background: rgba(22, 119, 255, 0.22);
   color: #69b1ff;
+}
+
+:root[data-theme="dark"] .avatar.flow {
+  background: rgba(26, 115, 232, 0.22);
+  color: #8ab4f8;
 }
 
 .cue-stage-card {
@@ -7558,6 +7568,10 @@ body,
 
 .wx-gg-cell.muse {
   background: #10b981;
+}
+
+.wx-gg-cell.flow {
+  background: #1a73e8;
 }
 
 .wx-gg-cell.ext {
