@@ -1158,6 +1158,7 @@ async fn poll_hark_reply(
               url: resolved_url,
               mime_type: mime,
               name,
+              local_path: None,
             });
           }
           return ProtocolOutcome::Ok(ProtocolReply {

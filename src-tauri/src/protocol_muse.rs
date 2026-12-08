@@ -1771,6 +1771,7 @@ async fn process_muse_event_line(
                         url: final_url,
                         mime_type: None,
                         name: None,
+                        local_path: None,
                       });
                     }
                   } else if (url.starts_with("http://") || url.starts_with("https://"))

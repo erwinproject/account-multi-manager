@@ -58,6 +58,8 @@
     "allow-reload-account",
     "allow-clear-account-data",
     "allow-reveal-downloaded-file",
+    "allow-reveal-local-media-file",
+    "allow-export-local-media-file",
     "allow-switch-account",
     "allow-set-modal-active",
     "allow-set-ui-zoom",

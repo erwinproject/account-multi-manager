@@ -50,6 +50,8 @@ const APP_COMMANDS: &[&str] = &[
   "reload_account",
   "clear_account_data",
   "reveal_downloaded_file",
+  "reveal_local_media_file",
+  "export_local_media_file",
   "switch_account",
   "set_modal_active",
   "set_ui_zoom",

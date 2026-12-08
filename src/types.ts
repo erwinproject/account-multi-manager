@@ -266,6 +266,7 @@ export interface GroupMediaAttachment {
   url: string;
   mimeType?: string | null;
   name?: string | null;
+  localPath?: string | null;
 }
 
 export interface DirectApprovalOption {

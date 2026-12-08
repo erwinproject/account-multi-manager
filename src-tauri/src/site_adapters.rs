@@ -216,6 +216,43 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
       async_agent: true,
     },
     SiteAdapterConfig {
+      id: "flow".to_string(),
+      name: "Flow · Google".to_string(),
+      host_patterns: svec(&[
+        "flow.google.com",
+        "*.flow.google.com",
+        "labs.google",
+        "*.labs.google",
+        "labs.google.com",
+        "*.labs.google.com",
+      ]),
+      composer_selectors: svec(&[
+        "textarea",
+        "[contenteditable=\"true\"]",
+        "[role=\"textbox\"]",
+      ]),
+      send_button_selectors: svec(&[
+        "button[aria-label*=\"Generate\" i]",
+        "button[aria-label*=\"Create\" i]",
+        "button[aria-label*=\"Send\" i]",
+        "button[type=\"submit\"]",
+      ]),
+      stop_button_selectors: svec(&[
+        "button[aria-label*=\"Stop\" i]",
+        "button[aria-label*=\"Cancel\" i]",
+        "[aria-busy=\"true\"]",
+      ]),
+      message_list_selectors: svec(&["main", "[role=\"main\"]"]),
+      assistant_message_selectors: Vec::new(),
+      new_chat_selectors: svec(&["button[aria-label*=\"New project\" i]"]),
+      new_chat_url: Some("https://flow.google.com/".to_string()),
+      thread_url_patterns: svec(&["/project/"]),
+      transient_status_words: svec(&["Generating", "Queued", "Rendering"]),
+      chat_api_patterns: svec(&["/fx/api/", "/api/"]),
+      prefer_enter_submit: false,
+      async_agent: true,
+    },
+    SiteAdapterConfig {
       id: "generic".to_string(),
       name: "Generic Fallback Adapter".to_string(),
       host_patterns: svec(&["*"]),
@@ -710,6 +747,8 @@ mod tests {
     assert_eq!(resolve_adapter_for_host(&dir, "muse.ai").id, "muse");
     assert_eq!(resolve_adapter_for_host(&dir, "sub.muse.ai").id, "muse");
     assert_eq!(resolve_adapter_for_host(&dir, "app.hark.com").id, "hark");
+    assert_eq!(resolve_adapter_for_host(&dir, "flow.google.com").id, "flow");
+    assert_eq!(resolve_adapter_for_host(&dir, "labs.google").id, "flow");
     assert_eq!(resolve_adapter_for_host(&dir, "unknown.example.org").id, "generic");
     let _ = fs::remove_dir_all(&dir);
   }

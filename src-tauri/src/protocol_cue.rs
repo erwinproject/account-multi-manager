@@ -1220,6 +1220,7 @@ pub async fn convert_attachments_to_media(
       url: final_url,
       mime_type: mime,
       name,
+      local_path: None,
     });
   }
   for item in extract_markdown_media(text) {

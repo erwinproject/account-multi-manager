@@ -711,6 +711,36 @@ body,
   margin-top: 8px;
 }
 
+.group-media-item {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.group-media-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.group-media-action-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.group-media-action-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
 .group-media-img-link {
   display: inline-block;
   border-radius: 10px;

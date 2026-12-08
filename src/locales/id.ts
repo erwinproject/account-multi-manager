@@ -995,4 +995,8 @@ export const indonesian = {
   "角色名称不能为空": "Nama peran wajib diisi",
   "默认 Cue Agent（按群聊会话自动）": "Agen Cue default (otomatis menurut grup chat)",
   "Cue 角色：{0}": "Peran Cue: {0}",
+  "打开文件夹": "Buka Folder",
+  "保存到下载": "Simpan ke Unduhan",
+  "媒体已保存到：{0}": "Media disimpan ke: {0}",
+  "{0}跳": "{0} hop",
 } as const;

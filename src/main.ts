@@ -17,6 +17,7 @@ import type {
   ExportSyncBundleResponse,
   GroupChatMessage,
   GroupChatRecord,
+  GroupMediaAttachment,
   GroupMemberRole,
   GroupSharedSkill,
   GroupWorkflowMode,
@@ -4064,6 +4065,29 @@ async function setModal(next: ModalMode): Promise<void> {
   }
 }
 
+function renderMediaItemsHtml(mediaItems: GroupMediaAttachment[]): string {
+  if (!mediaItems || mediaItems.length === 0) return "";
+  return `<div class="group-msg-media">
+    ${mediaItems
+      .map((m) => {
+        const preview =
+          m.kind === "image"
+            ? `<a class="group-media-img-link" href="${escapeHtml(m.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(m.name || t("点击查看大图"))}"><img class="group-media-img" src="${escapeHtml(m.url)}" alt="${escapeHtml(m.name || t("生成图片"))}" loading="lazy" /></a>`
+            : m.kind === "video"
+              ? `<video class="group-media-video" src="${escapeHtml(m.url)}" controls preload="metadata"></video>`
+              : `<a class="group-media-file" href="${escapeHtml(m.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(m.name || t("查看附件"))}</a>`;
+        const actions = m.localPath
+          ? `<div class="group-media-actions">
+              <button class="group-media-action-btn" data-reveal-local-media="${escapeHtml(m.localPath)}" type="button">${tHtml("打开文件夹")}</button>
+              <button class="group-media-action-btn" data-export-local-media="${escapeHtml(m.localPath)}" type="button">${tHtml("保存到下载")}</button>
+            </div>`
+          : "";
+        return `<div class="group-media-item">${preview}${actions}</div>`;
+      })
+      .join("")}
+  </div>`;
+}
+
 let navSwitchGen = 0;
 
 async function callCommand(
@@ -7090,22 +7114,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                           ? `<span class="group-status-pill err">${tHtml("发送失败")}</span>`
                           : "";
               const mediaItems = msg.media ?? [];
-              const mediaHtml =
-                mediaItems.length > 0
-                  ? `<div class="group-msg-media">
-                      ${mediaItems
-                        .map((m) => {
-                          if (m.kind === "image") {
-                            return `<a class="group-media-img-link" href="${escapeHtml(m.url)}" target="_blank" rel="noopener noreferrer"><img class="group-media-img" src="${escapeHtml(m.url)}" alt="${escapeHtml(m.name || t("生成图片"))}" loading="lazy" /></a>`;
-                          }
-                          if (m.kind === "video") {
-                            return `<video class="group-media-video" src="${escapeHtml(m.url)}" controls preload="metadata"></video>`;
-                          }
-                          return `<a class="group-media-file" href="${escapeHtml(m.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(m.name || t("查看附件"))}</a>`;
-                        })
-                        .join("")}
-                    </div>`
-                  : "";
+              const mediaHtml = renderMediaItemsHtml(mediaItems);
               const bodyContent =
                 msg.content.trim() || mediaHtml
                   ? `${msg.content.trim() ? `<div class="group-msg-text md-rendered">${renderMessageTextWithMentions(msg.content, [])}</div>` : ""}${mediaHtml}`
@@ -8621,22 +8630,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               : "";
 
             const mediaItems = msg.media ?? [];
-            const mediaHtml =
-              mediaItems.length > 0
-                ? `<div class="group-msg-media">
-                    ${mediaItems
-                      .map((m) => {
-                        if (m.kind === "image") {
-                          return `<a class="group-media-img-link" href="${escapeHtml(m.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(m.name || t("点击查看大图"))}"><img class="group-media-img" src="${escapeHtml(m.url)}" alt="${escapeHtml(m.name || t("生成图片"))}" loading="lazy" /></a>`;
-                        }
-                        if (m.kind === "video") {
-                          return `<video class="group-media-video" src="${escapeHtml(m.url)}" controls preload="metadata"></video>`;
-                        }
-                        return `<a class="group-media-file" href="${escapeHtml(m.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(m.name || t("查看附件"))}</a>`;
-                      })
-                      .join("")}
-                  </div>`
-                : "";
+            const mediaHtml = renderMediaItemsHtml(mediaItems);
 
             const bodyContent =
               msg.content.trim() || mediaHtml
@@ -8882,9 +8876,12 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               ${
                 workflowMode === "a2a_relay"
                   ? `<div class="workflow-hops-group compact">
-                      <button class="workflow-hop-btn ${maxRelayHops === 1 ? "active" : ""}" data-relay-hops="1" type="button">${tHtml("1跳")}</button>
-                      <button class="workflow-hop-btn ${maxRelayHops === 2 ? "active" : ""}" data-relay-hops="2" type="button">${tHtml("2跳")}</button>
-                      <button class="workflow-hop-btn ${maxRelayHops === 3 ? "active" : ""}" data-relay-hops="3" type="button">${tHtml("3跳")}</button>
+                      ${[1, 2, 3, 4, 5, 6]
+                        .map(
+                          (h) =>
+                            `<button class="workflow-hop-btn ${maxRelayHops === h ? "active" : ""}" data-relay-hops="${h}" type="button">${tHtml("{0}跳", h)}</button>`
+                        )
+                        .join("")}
                     </div>`
                   : ""
               }
@@ -8929,9 +8926,12 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
           ${workflowMode === "a2a_relay" ? `
             <div class="workflow-hops-group">
               <span class="workflow-label">${tHtml("接力上限")}</span>
-              <button class="workflow-hop-btn ${maxRelayHops === 1 ? "active" : ""}" data-relay-hops="1" type="button">${tHtml("1跳")}</button>
-              <button class="workflow-hop-btn ${maxRelayHops === 2 ? "active" : ""}" data-relay-hops="2" type="button">${tHtml("2跳")}</button>
-              <button class="workflow-hop-btn ${maxRelayHops === 3 ? "active" : ""}" data-relay-hops="3" type="button">${tHtml("3跳")}</button>
+              ${[1, 2, 3, 4, 5, 6]
+                .map(
+                  (h) =>
+                    `<button class="workflow-hop-btn ${maxRelayHops === h ? "active" : ""}" data-relay-hops="${h}" type="button">${tHtml("{0}跳", h)}</button>`
+                )
+                .join("")}
             </div>
           ` : ""}
         </div>
@@ -10067,6 +10067,40 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         workflowMode: activeGroup.workflowMode ?? "a2a_relay",
         maxRelayHops: hops,
       });
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-reveal-local-media]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const localPath = btn.dataset.revealLocalMedia;
+      if (!localPath) return;
+      try {
+        await invoke("reveal_local_media_file", { localPath });
+      } catch (err) {
+        if (snapshot) {
+          snapshot = { ...snapshot, notice: String(err) };
+          render();
+        }
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-export-local-media]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const localPath = btn.dataset.exportLocalMedia;
+      if (!localPath) return;
+      try {
+        const savedPath = await invoke<string>("export_local_media_file", { localPath });
+        if (snapshot) {
+          snapshot = { ...snapshot, notice: t("媒体已保存到：{0}", savedPath) };
+          render();
+        }
+      } catch (err) {
+        if (snapshot) {
+          snapshot = { ...snapshot, notice: String(err) };
+          render();
+        }
+      }
     });
   });
 

@@ -995,4 +995,8 @@ export const english = {
   "角色名称不能为空": "Role name is required",
   "默认 Cue Agent（按群聊会话自动）": "Default Cue Agent (auto by group chat)",
   "Cue 角色：{0}": "Cue role: {0}",
+  "打开文件夹": "Open Folder",
+  "保存到下载": "Save to Downloads",
+  "媒体已保存到：{0}": "Media saved to: {0}",
+  "{0}跳": "{0} hops",
 } as const;

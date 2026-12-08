@@ -1,3 +1,7 @@
+use crate::flow_bridge::{
+  self, FlowFailureKind, FlowMode, FlowProjectTarget, FlowRefImage, FlowRefSelector,
+  FlowRemoteCommand, FlowTurnResult,
+};
 use crate::group_transport;
 use crate::group_transport::ResolvedMemberTransport;
 use crate::platform::{self, current_platform_name, ProxyTestResult};
@@ -1222,6 +1226,35 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
       if (node.code === 'out_of_credits' || node.error === 'rate_limit_exceeded') {
         setQuota('Quota exhausted', 0);
       }
+      if (isFlowInitHost) {
+        const flowCreds = node.remainingCredits ?? node.availableCredits ?? node.creditsRemaining ?? node.aiCredits ?? node.creditBalance ?? node.credits;
+        if (typeof flowCreds === 'number' && Number.isFinite(flowCreds) && flowCreds >= 0) {
+          const totalFlow = node.totalCredits ?? node.monthlyCredits ?? node.creditLimit;
+          const pct = typeof totalFlow === 'number' && totalFlow > 0
+            ? Math.max(0, Math.min(100, Math.round((flowCreds / totalFlow) * 100)))
+            : (flowCreds <= 0 ? 0 : null);
+          window.__maamFlowCredits = { amount: flowCreds, pct };
+          setQuota(flowCreds + ' credits', pct);
+        }
+        const pushFlowMedia = (rawUrl, kindHint) => {
+          if (typeof rawUrl !== 'string') return;
+          const u = rawUrl.trim();
+          if (!u.startsWith('https://') && !u.startsWith('http://')) return;
+          if (!/(?:\.mp4|\.webm|\.mov|\.png|\.jpg|\.jpeg|\.webp|storage\.googleapis\.com|lh3\.googleusercontent\.com|video|media)/i.test(u)) return;
+          window.__maamFlowMediaLog = window.__maamFlowMediaLog || [];
+          if (!window.__maamFlowMediaLog.some((x) => x && x.url === u)) {
+            const isVid = kindHint === 'video' || /\.(?:mp4|webm|mov)(?:\?|$)/i.test(u) || /video/i.test(u);
+            window.__maamFlowMediaLog.push({ url: u, kind: isVid ? 'video' : 'image', ts: Date.now() });
+            if (window.__maamFlowMediaLog.length > 60) window.__maamFlowMediaLog.shift();
+          }
+        };
+        for (const vk of ['videoUrl', 'video_url', 'fifeUrl', 'fife_url', 'signedUrl', 'signed_url', 'mediaUrl', 'media_url']) {
+          if (typeof node[vk] === 'string') pushFlowMedia(node[vk], 'video');
+        }
+        for (const ik of ['imageUrl', 'image_url', 'thumbnailUrl', 'thumbnail_url']) {
+          if (typeof node[ik] === 'string') pushFlowMedia(node[ik], 'image');
+        }
+      }
       const keys = Object.keys(node);
       for (let i = 0; i < keys.length && i < 40; i++) {
         const v = node[keys[i]];
@@ -1244,7 +1277,7 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
           recordApiName(nm[1]);
         }
       }
-      if (!/percent_used|percentUsed|quota_status|quotaStatus|usage_row_value_label|usageRowValueLabel|topup_balance|topupBalance|remaining_credits|credit_balance|out_of_credits|UNLIMITED|email|credits|allowance|balance|usage|tokens|billing|subscription|harkTokens|dailyLimit|dailyUsed|poolLimit|poolUsed|dailyResetsAt|poolResetsAt|meters|displayName|display_name/i.test(txt)) return;
+      if (!/percent_used|percentUsed|quota_status|quotaStatus|usage_row_value_label|usageRowValueLabel|topup_balance|topupBalance|remaining_credits|credit_balance|out_of_credits|UNLIMITED|email|credits|allowance|balance|usage|tokens|billing|subscription|harkTokens|dailyLimit|dailyUsed|poolLimit|poolUsed|dailyResetsAt|poolResetsAt|meters|displayName|display_name|videoUrl|video_url|fifeUrl|fife_url|signedUrl|signed_url|mediaUrl|media_url|imageUrl|image_url|aiCredits|remainingCredits|availableCredits|creditsRemaining|creditLimit/i.test(txt)) return;
       try {
         inspectNode(JSON.parse(txt), 0, false);
         return;
@@ -2102,6 +2135,19 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
         return { text: window.__maamQuota.text, pct: window.__maamQuota.pct, detail: null };
       }
       if (isFlowHost) {
+        if (window.__maamFlowCredits && typeof window.__maamFlowCredits.amount === 'number') {
+          const amt = window.__maamFlowCredits.amount;
+          return { text: amt + ' credits', pct: amt <= 0 ? 0 : window.__maamFlowCredits.pct, detail: null };
+        }
+        try {
+          const domCredMatch = (document.body?.innerText || '').match(/(\d[\d,]*)\s*(?:ai\s*)?credits?/i);
+          if (domCredMatch) {
+            const amt = parseInt(domCredMatch[1].replace(/,/g, ''), 10);
+            if (!Number.isNaN(amt)) {
+              return { text: amt + ' credits', pct: amt <= 0 ? 0 : null, detail: null };
+            }
+          }
+        } catch (_) {}
         return { text: '', pct: null, detail: null };
       }
       return { text: 'Syncing quota…', pct: null, detail: null };
@@ -4638,6 +4684,34 @@ fn evaluate_account_quota(acc: &AccountRecord) -> AccountQuotaEval {
         effective_used_pct: 100,
       };
     }
+    if acc.provider_id.is_flow() {
+      let digits: String = txt
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+      if let Ok(credits) = digits.parse::<u64>() {
+        if credits == 0 {
+          return AccountQuotaEval {
+            depleted: true,
+            sticky_ok: false,
+            tier: 4,
+            effective_used_pct: 100,
+          };
+        }
+        let rem_pct = (credits / 20).clamp(5, 99) as u8;
+        let used_pct = 100u8.saturating_sub(rem_pct);
+        let low = credits < 50;
+        return AccountQuotaEval {
+          depleted: false,
+          sticky_ok: !low,
+          tier: if low { 1 } else { 0 },
+          effective_used_pct: used_pct,
+        };
+      }
+    }
     if is_quota_value_low(txt) {
       return AccountQuotaEval {
         depleted: false,
@@ -4676,6 +4750,10 @@ struct InnerState {
   #[cfg(desktop)]
   group_member_locks: HashMap<AccountKey, Arc<tokio::sync::Mutex<()>>>,
   #[cfg_attr(not(desktop), allow(dead_code))]
+  #[cfg(desktop)]
+  local_media_server: Option<flow_bridge::LocalMediaServer>,
+  #[cfg(desktop)]
+  flow_proxy_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
   group_channel_last_account: HashMap<(String, ProviderId), AccountKey>,
   #[cfg_attr(not(desktop), allow(dead_code))]
   account_last_assigned_ms: HashMap<AccountKey, u64>,
@@ -5175,6 +5253,10 @@ impl SessionManager {
         group_context_synced: HashMap::new(),
         #[cfg(desktop)]
         group_member_locks: HashMap::new(),
+        #[cfg(desktop)]
+        local_media_server: None,
+        #[cfg(desktop)]
+        flow_proxy_locks: HashMap::new(),
         group_channel_last_account: HashMap::new(),
         account_last_assigned_ms: HashMap::new(),
         account_cooldown_until_ms: HashMap::new(),
@@ -5586,7 +5668,30 @@ impl SessionManager {
       settings: locked.store.settings.clone(),
       global_shortcut_active: locked.global_shortcut_active,
       global_shortcut_error: locked.global_shortcut_error.clone(),
-      group_chats: locked.store.group_chats.clone(),
+      group_chats: {
+        #[cfg(desktop)]
+        {
+          let mut chats = locked.store.group_chats.clone();
+          if let Some(ref srv) = locked.local_media_server {
+            for g in &mut chats {
+              for m in &mut g.messages {
+                for att in &mut m.media {
+                  if let Some(ref lp) = att.local_path {
+                    if let Some(url) = srv.url_for_local_path(&locked.app_data_dir, lp) {
+                      att.url = url;
+                    }
+                  }
+                }
+              }
+            }
+          }
+          chats
+        }
+        #[cfg(not(desktop))]
+        {
+          locked.store.group_chats.clone()
+        }
+      },
       active_group_id: locked.active_group_id.clone(),
       external_agents: locked.store.external_agents.clone(),
       cue_direct_chats: locked.store.cue_direct_chats.clone(),
@@ -5756,12 +5861,41 @@ impl SessionManager {
     Ok(())
   }
 
+  #[cfg(desktop)]
+  fn ensure_local_media_server_locked(locked: &mut InnerState) -> Option<flow_bridge::LocalMediaServer> {
+    if let Some(ref existing) = locked.local_media_server {
+      return Some(existing.clone());
+    }
+    match flow_bridge::LocalMediaServer::start(&locked.app_data_dir) {
+      Ok(srv) => {
+        locked.local_media_server = Some(srv.clone());
+        Some(srv)
+      }
+      Err(err) => {
+        eprintln!("[flow-media] failed to start local media server: {err}");
+        None
+      }
+    }
+  }
+
   fn emit_snapshot(&self, app: &AppHandle, snap: &ManagerSnapshot) {
     let _ = app.emit("manager-state-changed", snap);
   }
 
   pub async fn get_snapshot(&self) -> ManagerSnapshot {
-    let locked = self.inner.lock().await;
+    let mut locked = self.inner.lock().await;
+    #[cfg(desktop)]
+    {
+      let needs_media_srv = locked.local_media_server.is_none()
+        && locked
+          .store
+          .group_chats
+          .iter()
+          .any(|g| g.messages.iter().any(|m| m.media.iter().any(|a| a.local_path.is_some())));
+      if needs_media_srv {
+        Self::ensure_local_media_server_locked(&mut locked);
+      }
+    }
     Self::snapshot_from_locked(&locked)
   }
 
@@ -5769,7 +5903,8 @@ impl SessionManager {
     #[cfg(desktop)]
     {
       let initial_shortcut = {
-        let locked = self.inner.lock().await;
+        let mut locked = self.inner.lock().await;
+        Self::ensure_local_media_server_locked(&mut locked);
         locked.store.settings.global_shortcut.clone()
       };
       let shortcut_res = Self::apply_global_shortcut_on(app, &initial_shortcut).await;
@@ -11917,6 +12052,7 @@ impl SessionManager {
           url: format!("data:{};base64,{}", att.mime_type.trim(), att.data_base64.trim()),
           mime_type: Some(att.mime_type.clone()),
           name: Some(att.name.clone()),
+          local_path: None,
         });
       } else {
         user_media.push(GroupMediaAttachment {
@@ -11924,6 +12060,7 @@ impl SessionManager {
           url: String::new(),
           mime_type: Some(att.mime_type.clone()),
           name: Some(att.name.clone()),
+          local_path: None,
         });
       }
     }
@@ -14262,6 +14399,69 @@ impl SessionManager {
     {
       let _ = download_id;
       Err("Opening local folder is not supported on this platform".to_string())
+    }
+  }
+
+  pub async fn reveal_local_media_file(&self, local_path: &str) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+      let app_data_dir = {
+        let locked = self.inner.lock().await;
+        locked.app_data_dir.clone()
+      };
+      let valid_path = flow_bridge::validate_flow_media_path(&app_data_dir, local_path)?;
+      platform::reveal_path_in_file_manager(&valid_path)
+    }
+    #[cfg(not(desktop))]
+    {
+      let _ = local_path;
+      Err("Opening local media folder is not supported on this platform".to_string())
+    }
+  }
+
+  pub async fn export_local_media_file(
+    &self,
+    app: &AppHandle,
+    local_path: &str,
+  ) -> Result<String, String> {
+    #[cfg(desktop)]
+    {
+      let app_data_dir = {
+        let locked = self.inner.lock().await;
+        locked.app_data_dir.clone()
+      };
+      let src = flow_bridge::validate_flow_media_path(&app_data_dir, local_path)?;
+      let download_dir = app
+        .path()
+        .download_dir()
+        .map_err(|e| format!("Failed to resolve Downloads directory: {e}"))?;
+      std::fs::create_dir_all(&download_dir)
+        .map_err(|e| format!("Failed to prepare Downloads directory: {e}"))?;
+      let stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("flow_media");
+      let ext = src
+        .extension()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("mp4");
+      let mut dest = download_dir.join(format!("{stem}.{ext}"));
+      let mut suffix = 1usize;
+      while dest.exists() && suffix < 1000 {
+        dest = download_dir.join(format!("{stem}_{suffix}.{ext}"));
+        suffix += 1;
+      }
+      std::fs::copy(&src, &dest)
+        .map_err(|e| format!("Failed to copy media file to Downloads: {e}"))?;
+      let _ = platform::reveal_path_in_file_manager(&dest);
+      Ok(dest.to_string_lossy().to_string())
+    }
+    #[cfg(not(desktop))]
+    {
+      let _ = (app, local_path);
+      Err("Exporting local media files is not supported on this platform".to_string())
     }
   }
 
@@ -21156,7 +21356,7 @@ impl SessionManager {
     workflow_mode: GroupWorkflowMode,
     max_relay_hops: u8,
   ) -> Result<ManagerSnapshot, String> {
-    let clamped_hops = max_relay_hops.clamp(1, 3);
+    let clamped_hops = max_relay_hops.clamp(1, 6);
     let mut locked = self.inner.lock().await;
     let idx = locked
       .store
@@ -21358,6 +21558,27 @@ impl SessionManager {
     excluded: &[AccountKey],
     now: u64,
   ) -> Result<(AccountKey, String), String> {
+    Self::select_auto_channel_account_with_sticky_locked(
+      locked,
+      group_id,
+      channel_pid,
+      eligible_members,
+      excluded,
+      now,
+      true,
+    )
+  }
+
+  #[cfg_attr(not(desktop), allow(dead_code))]
+  fn select_auto_channel_account_with_sticky_locked(
+    locked: &InnerState,
+    group_id: &str,
+    channel_pid: &ProviderId,
+    eligible_members: &[(AccountKey, String)],
+    excluded: &[AccountKey],
+    now: u64,
+    prefer_sticky: bool,
+  ) -> Result<(AccountKey, String), String> {
     let channel_label = Self::channel_display_label_locked(locked, channel_pid);
     let channel_members: Vec<(AccountKey, String)> = eligible_members
       .iter()
@@ -21465,13 +21686,15 @@ impl SessionManager {
       ));
     }
 
-    if let Some(last_key) = locked
-      .group_channel_last_account
-      .get(&(group_id.to_string(), channel_pid.clone()))
-    {
-      if let Some(sticky) = usable.iter().find(|c| &c.key == last_key) {
-        if !sticky.is_busy && !sticky.in_cooldown && sticky.quota.sticky_ok {
-          return Ok((sticky.key.clone(), sticky.alias.clone()));
+    if prefer_sticky {
+      if let Some(last_key) = locked
+        .group_channel_last_account
+        .get(&(group_id.to_string(), channel_pid.clone()))
+      {
+        if let Some(sticky) = usable.iter().find(|c| &c.key == last_key) {
+          if !sticky.is_busy && !sticky.in_cooldown && sticky.quota.sticky_ok {
+            return Ok((sticky.key.clone(), sticky.alias.clone()));
+          }
         }
       }
     }
@@ -21763,6 +21986,8 @@ impl SessionManager {
                   raw_content,
                   0,
                   visited,
+                  None,
+                  Vec::new(),
                 )
                 .await;
             });
@@ -21791,6 +22016,7 @@ impl SessionManager {
                   stage_label.as_deref(),
                   None,
                   None,
+                  &[],
                   0,
                   auto_ch.as_ref(),
                 )
@@ -21815,9 +22041,30 @@ impl SessionManager {
     stage_instruction: Option<&str>,
     fallback_stage_instruction: Option<&str>,
     attachment: Option<&GroupAttachment>,
+    media_uploads: &[crate::protocol_client::DirectUploadAttachment],
     hop_depth: u8,
     auto_channel: Option<&ProviderId>,
   ) -> Option<(AccountKey, String)> {
+    if member_key.provider_id.is_flow() {
+      let cmds = flow_bridge::parse_flow_commands(raw_user_content, true);
+      let first_cmd = cmds.into_iter().next().unwrap_or_else(|| {
+        flow_bridge::FlowRemoteCommand::default_generate(raw_user_content.to_string(), true)
+      });
+      return self
+        .run_flow_command_with_failover(
+          app,
+          group_id,
+          member_key,
+          msg_id,
+          user_msg_id,
+          &first_cmd,
+          auto_channel.is_some(),
+        )
+        .await
+        .ok()
+        .map(|(k, res)| (k, res.text));
+    }
+
     if let Some(reply) = self
       .run_group_member_turn(
         app,
@@ -21829,6 +22076,7 @@ impl SessionManager {
         stage_instruction,
         fallback_stage_instruction,
         attachment,
+        media_uploads,
         hop_depth,
       )
       .await
@@ -21921,6 +22169,7 @@ impl SessionManager {
           stage_instruction,
           fallback_stage_instruction,
           attachment,
+          media_uploads,
           hop_depth,
         )
         .await
@@ -22054,6 +22303,7 @@ impl SessionManager {
             stage_label.as_deref(),
             None,
             None,
+            &[],
             hop_depth,
             auto_ch.as_ref(),
           )
@@ -23059,6 +23309,28 @@ impl SessionManager {
       }
     }
 
+    if !member_key.provider_id.is_flow() && (is_a2a_active || needs_full_sync) {
+      let flow_aliases: Vec<String> = group
+        .members
+        .iter()
+        .filter(|m| m.provider_id.is_flow())
+        .filter_map(|m| {
+          let acc = locked
+            .store
+            .accounts
+            .iter()
+            .find(|a| a.provider_id == m.provider_id && a.uuid == m.uuid)?;
+          if acc.auth_state == AuthState::LoggedOut {
+            return None;
+          }
+          Some(acc.alias.clone())
+        })
+        .collect();
+      if !flow_aliases.is_empty() {
+        user_sections.push(flow_bridge::build_flow_capability_prompt(&flow_aliases));
+      }
+    }
+
     if sys_sections.is_empty() && user_sections.is_empty() {
       return Some((
         String::new(),
@@ -23120,6 +23392,7 @@ impl SessionManager {
     stage_instruction: Option<&str>,
     fallback_stage_instruction: Option<&str>,
     attachment: Option<&GroupAttachment>,
+    media_uploads: &[crate::protocol_client::DirectUploadAttachment],
     hop_depth: u8,
   ) -> Option<Option<String>> {
     let (enabled, proxy_url, timezone, entry_url, bound_thread_url) = {
@@ -23326,7 +23599,7 @@ impl SessionManager {
         proxy_url.as_ref(),
         &cookie_header,
         &prompt,
-        &[],
+        media_uploads,
         Some(prog_tx.clone()),
       )
       .await
@@ -23653,6 +23926,7 @@ impl SessionManager {
     stage_instruction: Option<&str>,
     fallback_stage_instruction: Option<&str>,
     attachment: Option<&GroupAttachment>,
+    media_uploads: &[crate::protocol_client::DirectUploadAttachment],
     hop_depth: u8,
   ) -> Option<String> {
     let transport = {
@@ -23697,6 +23971,7 @@ impl SessionManager {
               stage_instruction,
               fallback_stage_instruction,
               attachment,
+              media_uploads,
               hop_depth,
             )
             .await
@@ -24608,6 +24883,843 @@ impl SessionManager {
     None
   }
 
+  fn load_media_attachments_for_upload(
+    app_data_dir: &Path,
+    media: &[GroupMediaAttachment],
+    max_files: usize,
+    max_bytes: usize,
+  ) -> Vec<crate::protocol_client::DirectUploadAttachment> {
+    use base64::Engine as _;
+    let mut out = Vec::new();
+    for item in media {
+      if out.len() >= max_files {
+        break;
+      }
+      if let Some(ref lp) = item.local_path {
+        if let Ok(valid) = flow_bridge::validate_flow_media_path(app_data_dir, lp) {
+          if let Ok(bytes) = std::fs::read(&valid) {
+            if !bytes.is_empty() && bytes.len() <= max_bytes {
+              let name = item
+                .name
+                .clone()
+                .or_else(|| valid.file_name().and_then(|s| s.to_str()).map(ToString::to_string))
+                .unwrap_or_else(|| format!("flow_output.{}", flow_bridge::ext_for_mime(item.mime_type.as_deref().unwrap_or(""), &item.kind)));
+              let mime_type = item
+                .mime_type
+                .clone()
+                .unwrap_or_else(|| flow_bridge::mime_for_filename(&name).to_string());
+              let size = bytes.len();
+              out.push(crate::protocol_client::DirectUploadAttachment {
+                name,
+                mime_type,
+                data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                size,
+              });
+              continue;
+            }
+          }
+        }
+      }
+      if let Some(rest) = item.url.strip_prefix("data:") {
+        if let Some((meta, b64)) = rest.split_once(";base64,") {
+          if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
+            if !bytes.is_empty() && bytes.len() <= max_bytes {
+              let mime_type = meta.trim().to_string();
+              let name = item
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("attachment.{}", flow_bridge::ext_for_mime(&mime_type, &item.kind)));
+              let size = bytes.len();
+              out.push(crate::protocol_client::DirectUploadAttachment {
+                name,
+                mime_type,
+                data_base64: b64.trim().to_string(),
+                size,
+              });
+            }
+          }
+        }
+      }
+    }
+    out
+  }
+
+  #[cfg(desktop)]
+  async fn resolve_flow_reference_images(
+    &self,
+    group_id: &str,
+    cmd: &FlowRemoteCommand,
+  ) -> Vec<FlowRefImage> {
+    use base64::Engine as _;
+    let effective_selectors: Vec<FlowRefSelector> = if !cmd.reference_images.is_empty() {
+      cmd.reference_images.clone()
+    } else if matches!(cmd.mode, FlowMode::FramesToVideo | FlowMode::IngredientsToVideo) {
+      vec![FlowRefSelector::Latest]
+    } else {
+      return Vec::new();
+    };
+
+    let (app_data_dir, candidates) = {
+      let locked = self.inner.lock().await;
+      let Some(group) = locked.store.group_chats.iter().find(|g| g.id == group_id) else {
+        return Vec::new();
+      };
+      let mut list: Vec<GroupMediaAttachment> = Vec::new();
+      for msg in group.messages.iter().rev() {
+        for att in msg.media.iter().rev() {
+          if att.kind == "image" {
+            list.push(att.clone());
+          }
+        }
+        if list.len() >= 12 {
+          break;
+        }
+      }
+      (locked.app_data_dir.clone(), list)
+    };
+
+    if candidates.is_empty() {
+      return Vec::new();
+    }
+
+    let mut picked: Vec<GroupMediaAttachment> = Vec::new();
+    let mut push_unique = |att: &GroupMediaAttachment| {
+      if picked.len() < 4 && !picked.iter().any(|x| x.url == att.url && x.local_path == att.local_path) {
+        picked.push(att.clone());
+      }
+    };
+    for sel in &effective_selectors {
+      match sel {
+        FlowRefSelector::Latest => {
+          if let Some(first) = candidates.first() {
+            push_unique(first);
+          }
+        }
+        FlowRefSelector::All => {
+          for c in &candidates {
+            push_unique(c);
+          }
+        }
+        FlowRefSelector::Index(idx) => {
+          if let Some(c) = candidates.get(*idx) {
+            push_unique(c);
+          }
+        }
+        FlowRefSelector::NameOrUrl(q) => {
+          let ql = q.to_ascii_lowercase();
+          if let Some(c) = candidates.iter().find(|c| {
+            c.name.as_deref().is_some_and(|n| n.to_ascii_lowercase().contains(&ql))
+              || c.url.to_ascii_lowercase().contains(&ql)
+          }) {
+            push_unique(c);
+          }
+        }
+      }
+    }
+
+    let mut refs = Vec::new();
+    for (idx, att) in picked.into_iter().enumerate() {
+      if let Some(ref lp) = att.local_path {
+        if let Ok(valid) = flow_bridge::validate_flow_media_path(&app_data_dir, lp) {
+          if let Ok(bytes) = std::fs::read(&valid) {
+            if !bytes.is_empty() && bytes.len() <= 20 * 1024 * 1024 {
+              let filename = att
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("ref_{}.png", idx + 1));
+              let mime_type = att
+                .mime_type
+                .clone()
+                .unwrap_or_else(|| flow_bridge::mime_for_filename(&filename).to_string());
+              refs.push(FlowRefImage {
+                filename,
+                mime_type,
+                bytes,
+              });
+              continue;
+            }
+          }
+        }
+      }
+      if let Some(rest) = att.url.strip_prefix("data:") {
+        if let Some((meta, b64)) = rest.split_once(";base64,") {
+          if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
+            if !bytes.is_empty() && bytes.len() <= 20 * 1024 * 1024 {
+              let mime_type = meta.trim().to_string();
+              let filename = att
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("ref_{}.{}", idx + 1, flow_bridge::ext_for_mime(&mime_type, "image")));
+              refs.push(FlowRefImage {
+                filename,
+                mime_type,
+                bytes,
+              });
+              continue;
+            }
+          }
+        }
+      }
+      if att.url.starts_with("https://") || att.url.starts_with("http://") {
+        if let Ok(client) = crate::protocol_client::build_protocol_http_client(None, 30) {
+          if let Ok(resp) = client.get(&att.url).send().await {
+            if resp.status().is_success() {
+              let mime_type = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.split(';').next().unwrap_or(s).trim().to_string())
+                .unwrap_or_else(|| "image/png".to_string());
+              if let Ok(bytes) = resp.bytes().await {
+                if !bytes.is_empty() && bytes.len() <= 20 * 1024 * 1024 {
+                  let filename = att
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("ref_{}.{}", idx + 1, flow_bridge::ext_for_mime(&mime_type, "image")));
+                  refs.push(FlowRefImage {
+                    filename,
+                    mime_type,
+                    bytes: bytes.to_vec(),
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    refs
+  }
+
+  #[cfg(desktop)]
+  async fn download_flow_output_via_webview(
+    wv: &tauri::Webview,
+    url: &str,
+  ) -> Option<(Vec<u8>, String)> {
+    use base64::Engine as _;
+    let cache_key = Uuid::new_v4().simple().to_string();
+    let mut offset = 0usize;
+    let mut full_bytes: Vec<u8> = Vec::new();
+    let mut mime = "application/octet-stream".to_string();
+    for _ in 0..160 {
+      let js = flow_bridge::build_flow_read_media_chunk_js(&cache_key, url, offset, 524_288);
+      let res = Self::eval_json_callback(wv, &js).await?;
+      if !res.get("ready").and_then(|v| v.as_bool()).unwrap_or(false) {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        continue;
+      }
+      if res.get("error").and_then(|v| v.as_str()).is_some() {
+        return None;
+      }
+      if let Some(mt) = res.get("mimeType").and_then(|v| v.as_str()) {
+        if !mt.trim().is_empty() {
+          mime = mt.split(';').next().unwrap_or(mt).trim().to_string();
+        }
+      }
+      let b64 = res.get("chunkB64").and_then(|v| v.as_str()).unwrap_or("");
+      if !b64.is_empty() {
+        let decoded = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+        offset += decoded.len();
+        full_bytes.extend_from_slice(&decoded);
+        if full_bytes.len() > 120 * 1024 * 1024 {
+          return None;
+        }
+      }
+      if res.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return if full_bytes.is_empty() {
+          None
+        } else {
+          Some((full_bytes, mime))
+        };
+      }
+    }
+    None
+  }
+
+  #[cfg(desktop)]
+  async fn execute_flow_remote_turn(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: &str,
+    member_key: &AccountKey,
+    msg_id: &str,
+    cmd: &FlowRemoteCommand,
+  ) -> Result<FlowTurnResult, (FlowFailureKind, String)> {
+    use base64::Engine as _;
+
+    if !self
+      .update_group_message_state(
+        app,
+        group_id,
+        msg_id,
+        GroupReplyStatus::Sending,
+        Some("Preparing Google Flow session…".to_string()),
+        Some(None),
+        false,
+      )
+      .await
+    {
+      return Err((
+        FlowFailureKind::TransientError,
+        "Group message was removed".to_string(),
+      ));
+    }
+
+    let (proxy_lock, member_lock, proxy_url, app_data_dir, bound_project_url, media_srv) = {
+      let mut locked = self.inner.lock().await;
+      let acc = locked
+        .store
+        .accounts
+        .iter()
+        .find(|a| &a.provider_id == &member_key.provider_id && a.uuid == member_key.uuid)
+        .cloned()
+        .ok_or_else(|| {
+          (
+            FlowFailureKind::TransientError,
+            "Flow account not found".to_string(),
+          )
+        })?;
+      let proxy_opt = Self::resolve_account_effective_proxy(&locked.store, &acc)
+        .ok()
+        .flatten();
+      let proxy_key = proxy_opt
+        .as_ref()
+        .map(platform::format_account_proxy)
+        .unwrap_or_else(|| "direct".to_string());
+      let p_lock = Arc::clone(
+        locked
+          .flow_proxy_locks
+          .entry(proxy_key)
+          .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+      );
+      let m_lock = Arc::clone(
+        locked
+          .group_member_locks
+          .entry(member_key.clone())
+          .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+      );
+      *locked
+        .in_flight_group_members
+        .entry(member_key.clone())
+        .or_insert(0) += 1;
+      let bound_url = locked
+        .store
+        .group_chats
+        .iter()
+        .find(|g| g.id == group_id)
+        .and_then(|g| g.thread_bindings.iter().find(|tb| &tb.member == member_key))
+        .map(|tb| tb.thread_url.clone());
+      let srv = Self::ensure_local_media_server_locked(&mut locked);
+      Self::apply_desktop_layout_locked(app, &locked);
+      (
+        p_lock,
+        m_lock,
+        proxy_opt,
+        locked.app_data_dir.clone(),
+        bound_url,
+        srv,
+      )
+    };
+
+    let _proxy_guard = proxy_lock.lock_owned().await;
+    let _member_guard = member_lock.lock_owned().await;
+    let _permit = Arc::clone(&self.group_worker_semaphore)
+      .acquire_owned()
+      .await
+      .map_err(|_| {
+        (
+          FlowFailureKind::TransientError,
+          "Worker semaphore closed".to_string(),
+        )
+      })?;
+
+    let turn_res: Result<FlowTurnResult, (FlowFailureKind, String)> = async {
+      let (wv, _vid) = self
+        .ensure_group_member_webview_ready(app, member_key)
+        .await
+        .map_err(|e| (flow_bridge::classify_flow_error(&e, ""), e))?;
+
+      Self::wake_and_settle_group_webview(&wv).await;
+
+      // Navigate to explicit URL or this account's own bound project if currently on landing page
+      let target_nav_url = match &cmd.project {
+        FlowProjectTarget::Url(u) => Url::parse(u).ok(),
+        FlowProjectTarget::Current => {
+          let cur = wv.url().ok().map(|u| u.as_str().to_string()).unwrap_or_default();
+          if !cur.contains("/project/") {
+            bound_project_url.as_deref().and_then(|u| Url::parse(u).ok())
+          } else {
+            None
+          }
+        }
+        FlowProjectTarget::New => None,
+      };
+      if let Some(u) = target_nav_url {
+        let cur = wv.url().ok().map(|c| c.as_str().to_string()).unwrap_or_default();
+        if cur != u.as_str() {
+          let _ = wv.navigate(u);
+          Self::wait_webview_settled(&wv, 25).await;
+        }
+      }
+
+      let ref_images = self.resolve_flow_reference_images(group_id, cmd).await;
+      if !ref_images.is_empty() {
+        let _ = self
+          .update_group_message_state(
+            app,
+            group_id,
+            msg_id,
+            GroupReplyStatus::Streaming,
+            Some(format!("Staging {} reference image(s) into Flow…", ref_images.len())),
+            Some(None),
+            false,
+          )
+          .await;
+        for (f_idx, img) in ref_images.iter().enumerate() {
+          let raw_chunks: Vec<&[u8]> = img.bytes.chunks(192 * 1024).collect();
+          let total_chunks = raw_chunks.len().max(1);
+          for (c_idx, chunk) in raw_chunks.into_iter().enumerate() {
+            let chunk_b64 = base64::engine::general_purpose::STANDARD.encode(chunk);
+            let js = flow_bridge::build_flow_stage_file_chunk_js(
+              msg_id,
+              f_idx,
+              &img.filename,
+              &img.mime_type,
+              c_idx,
+              total_chunks,
+              &chunk_b64,
+            );
+            let staged = Self::eval_json_callback(&wv, &js).await;
+            if !staged
+              .as_ref()
+              .and_then(|v| v.get("ok"))
+              .and_then(|v| v.as_bool())
+              .unwrap_or(false)
+            {
+              return Err((
+                FlowFailureKind::TransientError,
+                format!("Failed to stage reference image \"{}\" into Flow", img.filename),
+              ));
+            }
+          }
+        }
+      }
+
+      let adapter = site_adapters::resolve_adapter_for_host(&app_data_dir, "flow.google.com");
+      let start_js = flow_bridge::build_flow_start_job_js(&adapter, msg_id, cmd, ref_images.len());
+      let start_res = Self::eval_json_callback(&wv, &start_js).await.ok_or_else(|| {
+        (
+          FlowFailureKind::TransientError,
+          "Unable to inject Flow remote bridge script into WebView".to_string(),
+        )
+      })?;
+      if !start_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let err = start_res
+          .get("error")
+          .and_then(|v| v.as_str())
+          .unwrap_or("Failed to start Flow automation job")
+          .to_string();
+        return Err((flow_bridge::classify_flow_error(&err, ""), err));
+      }
+
+      let poll_js = flow_bridge::build_flow_poll_job_js(msg_id);
+      let mut last_step = String::new();
+      for _ in 0..370 {
+        tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+        let Some(poll_res) = Self::eval_json_callback(&wv, &poll_js).await else {
+          continue;
+        };
+        let state = poll_res
+          .get("state")
+          .and_then(|v| v.as_str())
+          .unwrap_or("running");
+        let step = poll_res
+          .get("step")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim()
+          .to_string();
+
+        if !step.is_empty() && step != last_step && state == "running" {
+          last_step = step.clone();
+          let _ = self
+            .update_group_message_state(
+              app,
+              group_id,
+              msg_id,
+              GroupReplyStatus::Streaming,
+              Some(step.clone()),
+              Some(None),
+              false,
+            )
+            .await;
+        }
+
+        if state == "needs_auth" || state == "error" {
+          let err_msg = poll_res
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Google Flow remote execution failed")
+            .trim()
+            .to_string();
+          let kind = flow_bridge::classify_flow_error(&err_msg, state);
+          return Err((kind, err_msg));
+        }
+
+        if state == "done" {
+          let project_url = poll_res
+            .get("projectUrl")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+          let warnings: Vec<String> = poll_res
+            .get("warnings")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+              arr
+                .iter()
+                .filter_map(|x| x.as_str().map(ToString::to_string))
+                .collect()
+            })
+            .unwrap_or_default();
+          let raw_media = poll_res
+            .get("media")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+          let cookie_header = self
+            .read_protocol_cookie_header_for_key(app, member_key)
+            .await
+            .unwrap_or_default();
+          let http_client = crate::protocol_client::build_protocol_http_client(proxy_url.as_ref(), 90).ok();
+
+          let mut saved_media: Vec<GroupMediaAttachment> = Vec::new();
+          for (idx, item) in raw_media.iter().enumerate() {
+            let kind = item
+              .get("kind")
+              .and_then(|v| v.as_str())
+              .unwrap_or("video")
+              .to_string();
+            let raw_url = item
+              .get("url")
+              .and_then(|v| v.as_str())
+              .unwrap_or("")
+              .trim()
+              .to_string();
+            if raw_url.is_empty() {
+              continue;
+            }
+            let mut downloaded: Option<(Vec<u8>, String)> = None;
+            if (raw_url.starts_with("https://") || raw_url.starts_with("http://"))
+              && http_client.is_some()
+            {
+              if let Some(ref client) = http_client {
+                let mut req = client.get(&raw_url);
+                if !cookie_header.is_empty() {
+                  req = req.header(reqwest::header::COOKIE, &cookie_header);
+                }
+                if let Ok(resp) = req.send().await {
+                  if resp.status().is_success() {
+                    let mt = resp
+                      .headers()
+                      .get(reqwest::header::CONTENT_TYPE)
+                      .and_then(|v| v.to_str().ok())
+                      .map(|s| s.split(';').next().unwrap_or(s).trim().to_string())
+                      .unwrap_or_else(|| {
+                        if kind == "image" {
+                          "image/png".to_string()
+                        } else {
+                          "video/mp4".to_string()
+                        }
+                      });
+                    if let Ok(bytes) = resp.bytes().await {
+                      if !bytes.is_empty() && bytes.len() <= 120 * 1024 * 1024 {
+                        downloaded = Some((bytes.to_vec(), mt));
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            if downloaded.is_none() {
+              downloaded = Self::download_flow_output_via_webview(&wv, &raw_url).await;
+            }
+
+            if let Some((bytes, mime)) = downloaded {
+              if let Ok((dest_path, filename)) =
+                flow_bridge::save_flow_media_bytes(&app_data_dir, msg_id, idx, &mime, &kind, &bytes)
+              {
+                let local_str = dest_path.to_string_lossy().to_string();
+                let preview_url = media_srv
+                  .as_ref()
+                  .and_then(|s| s.url_for_filename(&filename))
+                  .unwrap_or(raw_url);
+                saved_media.push(GroupMediaAttachment {
+                  kind,
+                  url: preview_url,
+                  mime_type: Some(mime),
+                  name: Some(filename),
+                  local_path: Some(local_str),
+                });
+                continue;
+              }
+            }
+            saved_media.push(GroupMediaAttachment {
+              kind,
+              url: raw_url,
+              mime_type: item.get("mimeType").and_then(|v| v.as_str()).map(ToString::to_string),
+              name: item.get("name").and_then(|v| v.as_str()).map(ToString::to_string),
+              local_path: None,
+            });
+          }
+
+          if let Some(ref p_url) = project_url {
+            if p_url.contains("/project/") {
+              self
+                .save_group_thread_url_binding(app, group_id, member_key, p_url.clone())
+                .await;
+            }
+          }
+
+          let mut summary_lines = Vec::new();
+          if !saved_media.is_empty() {
+            summary_lines.push(format!(
+              "Generated {} media output(s) in Google Flow ({}).",
+              saved_media.len(),
+              cmd.mode.as_str()
+            ));
+          } else {
+            summary_lines.push(step.clone());
+          }
+          if let Some(ref p_url) = project_url {
+            summary_lines.push(format!("Project: {p_url}"));
+          }
+          if !warnings.is_empty() {
+            summary_lines.push(format!("Notes: {}", warnings.join(" | ")));
+          }
+          let final_text = summary_lines.join("\n");
+
+          if !saved_media.is_empty() {
+            self
+              .update_group_message_media(app, group_id, msg_id, saved_media.clone())
+              .await;
+          }
+          self
+            .update_group_message_state(
+              app,
+              group_id,
+              msg_id,
+              GroupReplyStatus::Done,
+              Some(final_text.clone()),
+              Some(None),
+              true,
+            )
+            .await;
+
+          return Ok(FlowTurnResult {
+            text: final_text,
+            media: saved_media,
+            project_url,
+            return_to_sender: cmd.return_to_sender,
+            warnings,
+          });
+        }
+      }
+
+      Err((
+        FlowFailureKind::TransientError,
+        "Timed out waiting for Google Flow generation".to_string(),
+      ))
+    }
+    .await;
+
+    {
+      let mut locked = self.inner.lock().await;
+      if let Some(cnt) = locked.in_flight_group_members.get_mut(member_key) {
+        *cnt = cnt.saturating_sub(1);
+        if *cnt == 0 {
+          locked.in_flight_group_members.remove(member_key);
+        }
+      }
+      if let Some(entry) = locked.warm_pool.get_mut(member_key) {
+        entry.last_used_ms = now_ms();
+      }
+      Self::apply_desktop_layout_locked(app, &locked);
+    }
+
+    turn_res
+  }
+
+  #[cfg(not(desktop))]
+  async fn execute_flow_remote_turn(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: &str,
+    _member_key: &AccountKey,
+    msg_id: &str,
+    _cmd: &FlowRemoteCommand,
+  ) -> Result<FlowTurnResult, (FlowFailureKind, String)> {
+    let err = "Google Flow remote automation requires the desktop app".to_string();
+    self
+      .update_group_message_state(
+        app,
+        group_id,
+        msg_id,
+        GroupReplyStatus::Error,
+        None,
+        Some(Some(err.clone())),
+        true,
+      )
+      .await;
+    Err((FlowFailureKind::TransientError, err))
+  }
+
+  async fn run_flow_command_with_failover(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: &str,
+    initial_member_key: &AccountKey,
+    msg_id: &str,
+    user_msg_id: &str,
+    cmd: &FlowRemoteCommand,
+    allow_channel_failover: bool,
+  ) -> Result<(AccountKey, FlowTurnResult), (FlowFailureKind, String)> {
+    let mut current_key = initial_member_key.clone();
+    let mut excluded: Vec<AccountKey> = Vec::new();
+    let can_failover_channel = allow_channel_failover || cmd.allow_failover;
+
+    loop {
+      match self
+        .execute_flow_remote_turn(app, group_id, &current_key, msg_id, cmd)
+        .await
+      {
+        Ok(res) => {
+          let mut locked = self.inner.lock().await;
+          locked.group_channel_last_account.insert(
+            (group_id.to_string(), current_key.provider_id.clone()),
+            current_key.clone(),
+          );
+          locked.account_cooldown_until_ms.remove(&current_key);
+          return Ok((current_key, res));
+        }
+        Err((kind, err_msg)) => {
+          excluded.push(current_key.clone());
+          let now = now_ms();
+          let mut next_snap: Option<(AccountKey, ManagerSnapshot)> = None;
+          {
+            let mut locked = self.inner.lock().await;
+            match kind {
+              FlowFailureKind::QuotaExhausted => {
+                locked
+                  .account_cooldown_until_ms
+                  .insert(current_key.clone(), now + 30 * 60 * 1000);
+                if let Some(acc) = locked
+                  .store
+                  .accounts
+                  .iter_mut()
+                  .find(|a| a.provider_id == current_key.provider_id && a.uuid == current_key.uuid)
+                {
+                  acc.quota_text = Some("0 credits (depleted)".to_string());
+                  acc.quota_percent = Some(0);
+                }
+              }
+              FlowFailureKind::RateLimited => {
+                locked
+                  .account_cooldown_until_ms
+                  .insert(current_key.clone(), now + 5 * 60 * 1000);
+              }
+              FlowFailureKind::NeedsAuth => {
+                locked
+                  .account_cooldown_until_ms
+                  .insert(current_key.clone(), now + 10 * 60 * 1000);
+                if let Some(acc) = locked
+                  .store
+                  .accounts
+                  .iter_mut()
+                  .find(|a| a.provider_id == current_key.provider_id && a.uuid == current_key.uuid)
+                {
+                  acc.auth_state = AuthState::LoggedOut;
+                }
+              }
+              FlowFailureKind::TransientError => {
+                locked
+                  .account_cooldown_until_ms
+                  .insert(current_key.clone(), now + AUTO_ROUTE_COOLDOWN_MS);
+              }
+              FlowFailureKind::PolicyRejected => {}
+            }
+
+            if can_failover_channel && kind.should_failover() {
+              if let Some(g_idx) = locked.store.group_chats.iter().position(|g| g.id == group_id) {
+                let eligible = Self::collect_group_eligible_members_locked(&locked, g_idx);
+                if let Ok((next_key, next_alias)) = Self::select_auto_channel_account_with_sticky_locked(
+                  &locked,
+                  group_id,
+                  &ProviderId::flow(),
+                  &eligible,
+                  &excluded,
+                  now,
+                  false,
+                ) {
+                  locked.account_last_assigned_ms.insert(next_key.clone(), now);
+                  if let Some(m) = locked.store.group_chats[g_idx]
+                    .messages
+                    .iter_mut()
+                    .find(|m| m.id == msg_id)
+                  {
+                    m.sender = Some(next_key.clone());
+                    m.sender_name = next_alias;
+                    m.status = GroupReplyStatus::Queued;
+                    m.error = None;
+                    m.content.clear();
+                    m.media.clear();
+                  }
+                  if let Some(um) = locked.store.group_chats[g_idx]
+                    .messages
+                    .iter_mut()
+                    .find(|m| m.id == user_msg_id && m.role == "user")
+                  {
+                    if let Some(slot) = um.targets.iter_mut().find(|t| *t == &current_key) {
+                      *slot = next_key.clone();
+                    }
+                  }
+                  let _ = save_store_atomic(&locked.store_path, &locked.store);
+                  next_snap = Some((next_key, Self::snapshot_from_locked(&locked)));
+                }
+              }
+            }
+          }
+
+          if let Some((next_key, snap)) = next_snap {
+            self.emit_snapshot(app, &snap);
+            current_key = next_key;
+            continue;
+          }
+
+          let final_status = if kind == FlowFailureKind::NeedsAuth {
+            GroupReplyStatus::NeedsAuth
+          } else {
+            GroupReplyStatus::Error
+          };
+          self
+            .update_group_message_state(
+              app,
+              group_id,
+              msg_id,
+              final_status,
+              Some(String::new()),
+              Some(Some(err_msg.clone())),
+              true,
+            )
+            .await;
+          return Err((kind, err_msg));
+        }
+      }
+    }
+  }
+
   #[cfg_attr(not(desktop), allow(dead_code))]
   fn select_a2a_relay_targets(
     reply_text: &str,
@@ -24627,6 +25739,135 @@ impl SessionManager {
       .filter(|k| k != speaker && !visited.contains(k))
       .take(max_per_hop)
       .collect()
+  }
+
+  fn mentions_channel_token(text: &str, channel: &str) -> bool {
+    for (idx, ch) in text.char_indices() {
+      if ch != '@' {
+        continue;
+      }
+      if idx > 0
+        && text[..idx]
+          .chars()
+          .next_back()
+          .is_some_and(|prev| prev.is_ascii_alphanumeric())
+      {
+        continue;
+      }
+      let after = &text[idx + 1..];
+      if let Some(end) = Self::starts_with_ignore_case(after, channel) {
+        if !after[end..]
+          .chars()
+          .next()
+          .is_some_and(|next| next.is_ascii_alphanumeric() || next == '_' || next == '-')
+        {
+          return true;
+        }
+      }
+    }
+    false
+  }
+
+  #[cfg_attr(not(desktop), allow(dead_code))]
+  fn select_a2a_flow_or_member_hops_locked(
+    locked: &mut InnerState,
+    group_id: &str,
+    reply_text: &str,
+    speaker: &AccountKey,
+    eligible_members: &[(AccountKey, String)],
+    visited: &[AccountKey],
+    now: u64,
+  ) -> Result<Vec<(AccountKey, String, bool, FlowRemoteCommand)>, Vec<AccountKey>> {
+    let has_flow_members = eligible_members.iter().any(|(k, _)| k.provider_id.is_flow());
+    let (_, mentioned) = Self::parse_at_mentions(reply_text, eligible_members);
+    let mentions_flow_channel = Self::mentions_channel_token(reply_text, "flow");
+    let mentions_flow_member = mentioned.iter().any(|k| k.provider_id.is_flow());
+    let has_cmd_block = flow_bridge::has_flow_command_block(reply_text);
+
+    if !speaker.provider_id.is_flow()
+      && has_flow_members
+      && (has_cmd_block || mentions_flow_channel || mentions_flow_member)
+    {
+      let mut cmds = flow_bridge::parse_flow_commands(reply_text, true);
+      if cmds.is_empty() {
+        let fallback_prompt = flow_bridge::strip_relay_headers_and_mentions(reply_text);
+        if !fallback_prompt.is_empty() {
+          cmds.push(FlowRemoteCommand::default_generate(fallback_prompt, true));
+        }
+      }
+      if !cmds.is_empty() {
+        let mut assignments = Vec::with_capacity(cmds.len());
+        let mut batch_excluded: Vec<AccountKey> = Vec::new();
+        for cmd in cmds.into_iter().take(4) {
+          let explicit_by_cmd = cmd.account.as_deref().and_then(|wanted| {
+            let wl = wanted.trim().to_ascii_lowercase();
+            eligible_members
+              .iter()
+              .find(|(k, alias)| {
+                k.provider_id.is_flow()
+                  && (alias.trim().to_ascii_lowercase() == wl
+                    || k.uuid.to_ascii_lowercase() == wl)
+              })
+              .cloned()
+          });
+
+          if let Some((k, alias)) = explicit_by_cmd {
+            batch_excluded.push(k.clone());
+            assignments.push((k, alias, cmd.allow_failover, cmd));
+            continue;
+          }
+
+          if !mentions_flow_channel {
+            if let Some(mk) = mentioned.iter().find(|k| k.provider_id.is_flow()) {
+              if let Some((_, alias)) = eligible_members.iter().find(|(k, _)| k == mk) {
+                batch_excluded.push(mk.clone());
+                assignments.push((mk.clone(), alias.clone(), cmd.allow_failover, cmd));
+                continue;
+              }
+            }
+          }
+
+          let prefer_sticky = !cmd.project.is_new() && assignments.is_empty();
+          let picked = Self::select_auto_channel_account_with_sticky_locked(
+            locked,
+            group_id,
+            &ProviderId::flow(),
+            eligible_members,
+            &batch_excluded,
+            now,
+            prefer_sticky,
+          )
+          .or_else(|_| {
+            Self::select_auto_channel_account_with_sticky_locked(
+              locked,
+              group_id,
+              &ProviderId::flow(),
+              eligible_members,
+              &[],
+              now,
+              false,
+            )
+          });
+
+          if let Ok((k, alias)) = picked {
+            locked.account_last_assigned_ms.insert(k.clone(), now);
+            batch_excluded.push(k.clone());
+            assignments.push((k, alias, true, cmd));
+          }
+        }
+        if !assignments.is_empty() {
+          return Ok(assignments);
+        }
+      }
+    }
+
+    Err(Self::select_a2a_relay_targets(
+      reply_text,
+      speaker,
+      eligible_members,
+      visited,
+      2,
+    ))
   }
 
   async fn run_group_review_pipeline(
@@ -24739,6 +25980,7 @@ impl SessionManager {
           Some(&stage_inst),
           fallback_stage_inst.as_deref(),
           attachment.as_ref(),
+          &[],
           0,
           auto_ch.as_ref(),
         )
@@ -24781,6 +26023,8 @@ impl SessionManager {
     raw_user_content: String,
     hop_depth: u8,
     visited: Vec<AccountKey>,
+    _caller_key: Option<AccountKey>,
+    media_uploads: Vec<crate::protocol_client::DirectUploadAttachment>,
   ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     Box::pin(async move {
     let stage_hint = if hop_depth > 0 {
@@ -24812,6 +26056,7 @@ impl SessionManager {
         stage_hint.as_deref(),
         None,
         None,
+        &media_uploads,
         hop_depth,
         auto_ch.as_ref(),
       )
@@ -24829,7 +26074,24 @@ impl SessionManager {
       active_visited.push(actual_key.clone());
     }
 
-    let next_hops = {
+    enum NextHopPlan {
+      Standard {
+        snap: ManagerSnapshot,
+        spawned: Vec<(AccountKey, String, String, Vec<AccountKey>)>,
+        next_hop: u8,
+      },
+      FlowBatch {
+        snap: ManagerSnapshot,
+        jobs: Vec<(AccountKey, String, bool, FlowRemoteCommand)>,
+        caller_key: AccountKey,
+        caller_alias: String,
+        next_hop: u8,
+        max_hops: u8,
+        visited: Vec<AccountKey>,
+      },
+    }
+
+    let plan_opt = {
       let mut locked = self.inner.lock().await;
       let Some(g_idx) = locked
         .store
@@ -24839,112 +26101,290 @@ impl SessionManager {
       else {
         return;
       };
+      let max_hops = locked.store.group_chats[g_idx].max_relay_hops.clamp(1, 6);
       if locked.store.group_chats[g_idx].workflow_mode != GroupWorkflowMode::A2aRelay
-        || hop_depth >= locked.store.group_chats[g_idx].max_relay_hops.clamp(1, 3)
+        || hop_depth >= max_hops
       {
         return;
       }
-      let eligible_members: Vec<(AccountKey, String)> = locked.store.group_chats[g_idx]
-        .members
-        .iter()
-        .filter_map(|m| {
-          if m.provider_id.is_external() {
-            locked
-              .store
-              .external_agents
-              .iter()
-              .find(|e| &e.account_key() == m)
-              .map(|e| (m.clone(), e.name.clone()))
-          } else {
-            let now = now_ms();
-            locked
-              .store
-              .accounts
-              .iter()
-              .find(|a| a.provider_id == m.provider_id && a.uuid == m.uuid)
-              .filter(|a| a.auth_state != AuthState::LoggedOut && a.cookie_expires_at_ms.is_none_or(|exp| exp > now))
-              .filter(|a| resolve_provider(&a.provider_id).is_some_and(|s| s.info.enabled))
-              .map(|a| (m.clone(), a.alias.clone()))
-          }
-        })
-        .collect();
+      let eligible_members = Self::collect_group_eligible_members_locked(&locked, g_idx);
+      let now = now_ms();
+      let speaker_alias = Self::resolve_member_alias_locked(&locked, &actual_key)
+        .unwrap_or_else(|| actual_key.uuid.chars().take(6).collect());
+      let next_hop = hop_depth + 1;
 
-      let next_targets = Self::select_a2a_relay_targets(
+      match Self::select_a2a_flow_or_member_hops_locked(
+        &mut locked,
+        &group_id,
         &reply_text,
         &actual_key,
         &eligible_members,
         &active_visited,
-        2,
-      );
-      if next_targets.is_empty() {
-        return;
-      }
-
-      let speaker_alias = Self::resolve_member_alias_locked(&locked, &actual_key)
-        .unwrap_or_else(|| actual_key.uuid.chars().take(6).collect());
-      let next_hop = hop_depth + 1;
-      let stage_label = format!("A2A Relay #{next_hop}");
-      let mut next_visited = active_visited.clone();
-      for k in &next_targets {
-        if !next_visited.contains(k) {
-          next_visited.push(k.clone());
+        now,
+      ) {
+        Ok(flow_assignments) => {
+          let mut jobs = Vec::with_capacity(flow_assignments.len());
+          let mut next_visited = active_visited.clone();
+          for (offset, (target_key, alias, allow_failover, cmd)) in
+            flow_assignments.into_iter().enumerate()
+          {
+            if !next_visited.contains(&target_key) {
+              next_visited.push(target_key.clone());
+            }
+            let reply_msg_id = Uuid::new_v4().hyphenated().to_string();
+            let stage_lbl = format!("Flow Remote #{next_hop}");
+            locked.store.group_chats[g_idx].messages.push(GroupChatMessage {
+              id: reply_msg_id.clone(),
+              role: "assistant".to_string(),
+              sender: Some(target_key.clone()),
+              sender_name: alias,
+              content: String::new(),
+              created_at_ms: now + (offset as u64) + 1,
+              status: GroupReplyStatus::Queued,
+              targets: Vec::new(),
+              error: None,
+              stage_label: Some(stage_lbl),
+              hop_depth: next_hop,
+              auto_routed_channel: if allow_failover {
+                Some("flow".to_string())
+              } else {
+                None
+              },
+              media: Vec::new(),
+              pending_approval: None,
+              remote_id: None,
+            });
+            jobs.push((target_key, reply_msg_id, allow_failover, cmd));
+          }
+          if save_store_atomic(&locked.store_path, &locked.store).is_err() {
+            return;
+          }
+          let snap = Self::snapshot_from_locked(&locked);
+          Some(NextHopPlan::FlowBatch {
+            snap,
+            jobs,
+            caller_key: actual_key.clone(),
+            caller_alias: speaker_alias,
+            next_hop,
+            max_hops,
+            visited: next_visited,
+          })
+        }
+        Err(next_targets) => {
+          if next_targets.is_empty() {
+            return;
+          }
+          let stage_label = format!("A2A Relay #{next_hop}");
+          let mut next_visited = active_visited.clone();
+          for k in &next_targets {
+            if !next_visited.contains(k) {
+              next_visited.push(k.clone());
+            }
+          }
+          let snippet: String = reply_text.trim().chars().take(600).collect();
+          let relay_prompt = format!(
+            "Please follow up on the previous relay result from \"{speaker_alias}\":\n{snippet}"
+          );
+          let mut spawned = Vec::with_capacity(next_targets.len());
+          for (offset, target_key) in next_targets.into_iter().enumerate() {
+            let alias = Self::resolve_member_alias_locked(&locked, &target_key)
+              .unwrap_or_else(|| target_key.uuid.chars().take(6).collect());
+            let reply_msg_id = Uuid::new_v4().hyphenated().to_string();
+            locked.store.group_chats[g_idx].messages.push(GroupChatMessage {
+              id: reply_msg_id.clone(),
+              role: "assistant".to_string(),
+              sender: Some(target_key.clone()),
+              sender_name: alias,
+              content: String::new(),
+              created_at_ms: now + (offset as u64) + 1,
+              status: GroupReplyStatus::Queued,
+              targets: Vec::new(),
+              error: None,
+              stage_label: Some(stage_label.clone()),
+              hop_depth: next_hop,
+              auto_routed_channel: None,
+              media: Vec::new(),
+              pending_approval: None,
+              remote_id: None,
+            });
+            spawned.push((target_key, reply_msg_id, relay_prompt.clone(), next_visited.clone()));
+          }
+          if save_store_atomic(&locked.store_path, &locked.store).is_err() {
+            return;
+          }
+          let snap = Self::snapshot_from_locked(&locked);
+          Some(NextHopPlan::Standard {
+            snap,
+            spawned,
+            next_hop,
+          })
         }
       }
-
-      let ts = now_ms();
-      let snippet: String = reply_text.trim().chars().take(600).collect();
-      let relay_prompt = format!(
-        "Please follow up on the previous relay result from \"{speaker_alias}\":\n{snippet}"
-      );
-      let mut spawned = Vec::with_capacity(next_targets.len());
-      for (offset, target_key) in next_targets.into_iter().enumerate() {
-        let alias = Self::resolve_member_alias_locked(&locked, &target_key)
-          .unwrap_or_else(|| target_key.uuid.chars().take(6).collect());
-        let reply_msg_id = Uuid::new_v4().hyphenated().to_string();
-        locked.store.group_chats[g_idx].messages.push(GroupChatMessage {
-          id: reply_msg_id.clone(),
-          role: "assistant".to_string(),
-          sender: Some(target_key.clone()),
-          sender_name: alias,
-          content: String::new(),
-          created_at_ms: ts + (offset as u64) + 1,
-          status: GroupReplyStatus::Queued,
-          targets: Vec::new(),
-          error: None,
-          stage_label: Some(stage_label.clone()),
-          hop_depth: next_hop,
-          auto_routed_channel: None,
-          media: Vec::new(),
-          pending_approval: None,
-          remote_id: None,
-        });
-        spawned.push((target_key, reply_msg_id, relay_prompt.clone(), next_visited.clone()));
-      }
-      if save_store_atomic(&locked.store_path, &locked.store).is_err() {
-        return;
-      }
-      let snap = Self::snapshot_from_locked(&locked);
-      Some((snap, spawned, next_hop))
     };
 
-    if let Some((snap, spawned, next_hop)) = next_hops {
-      self.emit_snapshot(&app, &snap);
-      for (target_key, new_msg_id, relay_prompt, next_visited) in spawned {
-        let mgr = Arc::clone(&self);
-        let app_h = app.clone();
-        let gid = group_id.clone();
-        let uid = user_msg_id.clone();
-        tauri::async_runtime::spawn(mgr.run_group_a2a_chain(
-          app_h,
-          gid,
-          target_key,
-          new_msg_id,
-          uid,
-          relay_prompt,
-          next_hop,
-          next_visited,
-        ));
+    match plan_opt {
+      Some(NextHopPlan::Standard {
+        snap,
+        spawned,
+        next_hop,
+      }) => {
+        self.emit_snapshot(&app, &snap);
+        for (target_key, new_msg_id, relay_prompt, next_visited) in spawned {
+          let mgr = Arc::clone(&self);
+          let app_h = app.clone();
+          let gid = group_id.clone();
+          let uid = user_msg_id.clone();
+          tauri::async_runtime::spawn(mgr.run_group_a2a_chain(
+            app_h,
+            gid,
+            target_key,
+            new_msg_id,
+            uid,
+            relay_prompt,
+            next_hop,
+            next_visited,
+            Some(actual_key.clone()),
+            Vec::new(),
+          ));
+        }
       }
+      Some(NextHopPlan::FlowBatch {
+        snap,
+        jobs,
+        caller_key,
+        caller_alias,
+        next_hop,
+        max_hops,
+        visited,
+      }) => {
+        self.emit_snapshot(&app, &snap);
+        let mut handles = Vec::with_capacity(jobs.len());
+        for (shot_idx, (target_key, flow_msg_id, allow_failover, cmd)) in
+          jobs.into_iter().enumerate()
+        {
+          let mgr = Arc::clone(&self);
+          let app_h = app.clone();
+          let gid = group_id.clone();
+          let uid = user_msg_id.clone();
+          handles.push(tauri::async_runtime::spawn(async move {
+            let res = mgr
+              .run_flow_command_with_failover(
+                &app_h,
+                &gid,
+                &target_key,
+                &flow_msg_id,
+                &uid,
+                &cmd,
+                allow_failover,
+              )
+              .await;
+            (shot_idx + 1, cmd.return_to_sender, res)
+          }));
+        }
+
+        let mut want_return = false;
+        let mut all_media: Vec<GroupMediaAttachment> = Vec::new();
+        let mut report_lines: Vec<String> = Vec::new();
+        for h in handles {
+          if let Ok((shot_num, ret_flag, res)) = h.await {
+            if ret_flag {
+              want_return = true;
+            }
+            match res {
+              Ok((used_key, turn_res)) => {
+                let alias = {
+                  let locked = self.inner.lock().await;
+                  Self::resolve_member_alias_locked(&locked, &used_key)
+                    .unwrap_or_else(|| "Flow".to_string())
+                };
+                report_lines.push(format!(
+                  "[Shot #{shot_num} via {alias}] {}",
+                  turn_res.text.trim()
+                ));
+                all_media.extend(turn_res.media);
+              }
+              Err((kind, err_msg)) => {
+                report_lines.push(format!(
+                  "[Shot #{shot_num} FAILED ({})] {err_msg}",
+                  kind.label()
+                ));
+              }
+            }
+          }
+        }
+
+        if want_return && next_hop < max_hops && !caller_key.provider_id.is_flow() {
+          let return_hop = next_hop + 1;
+          let (app_data_dir, return_snap_opt) = {
+            let mut locked = self.inner.lock().await;
+            let app_dir = locked.app_data_dir.clone();
+            let snap_pair = locked
+              .store
+              .group_chats
+              .iter()
+              .position(|g| g.id == group_id)
+              .and_then(|g_idx| {
+                let eligible = Self::collect_group_eligible_members_locked(&locked, g_idx);
+                if !eligible.iter().any(|(k, _)| k == &caller_key) {
+                  return None;
+                }
+                let return_msg_id = Uuid::new_v4().hyphenated().to_string();
+                let ts = now_ms();
+                locked.store.group_chats[g_idx].messages.push(GroupChatMessage {
+                  id: return_msg_id.clone(),
+                  role: "assistant".to_string(),
+                  sender: Some(caller_key.clone()),
+                  sender_name: caller_alias.clone(),
+                  content: String::new(),
+                  created_at_ms: ts,
+                  status: GroupReplyStatus::Queued,
+                  targets: Vec::new(),
+                  error: None,
+                  stage_label: Some(format!("Flow Return #{return_hop}")),
+                  hop_depth: return_hop,
+                  auto_routed_channel: None,
+                  media: Vec::new(),
+                  pending_approval: None,
+                  remote_id: None,
+                });
+                let _ = save_store_atomic(&locked.store_path, &locked.store);
+                Some((return_msg_id, Self::snapshot_from_locked(&locked)))
+              });
+            (app_dir, snap_pair)
+          };
+
+          if let Some((return_msg_id, return_snap)) = return_snap_opt {
+            self.emit_snapshot(&app, &return_snap);
+            let uploads = Self::load_media_attachments_for_upload(
+              &app_data_dir,
+              &all_media,
+              2,
+              25 * 1024 * 1024,
+            );
+            let summary_body = report_lines.join("\n\n");
+            let return_prompt = format!(
+              "Google Flow remote execution result:\n{summary_body}\n\nPlease review the attached/reported output. Only issue another @Flow ```flow-cmd``` if a revision or next scene is needed; otherwise summarize your review directly for the user without @mentioning Flow."
+            );
+            let mgr = Arc::clone(&self);
+            let app_h = app.clone();
+            let gid = group_id.clone();
+            let uid = user_msg_id.clone();
+            tauri::async_runtime::spawn(mgr.run_group_a2a_chain(
+              app_h,
+              gid,
+              caller_key,
+              return_msg_id,
+              uid,
+              return_prompt,
+              return_hop,
+              visited,
+              None,
+              uploads,
+            ));
+          }
+        }
+      }
+      None => {}
     }
     })
   }
@@ -26295,5 +27735,110 @@ mod tests {
     assert!(IDENTITY_PROBE_JS.contains("labs.google.com"));
     assert!(IDENTITY_PROBE_JS.contains("accounts.google.com"));
     assert!(IDENTITY_PROBE_JS.contains("hasFlowSignedInDom"));
+  }
+
+  #[tokio::test]
+  async fn multi_account_flow_routing_batch_distribution_and_prompt_injection() {
+    let temp_dir = std::env::temp_dir().join(format!("maam-flow-orch-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let mgr = SessionManager::new(temp_dir.clone());
+
+    let muse_key = AccountKey {
+      provider_id: ProviderId::muse(),
+      uuid: "00000000-0000-4000-8000-000000000701".to_string(),
+    };
+    let flow1_key = AccountKey {
+      provider_id: ProviderId::flow(),
+      uuid: "00000000-0000-4000-8000-000000000702".to_string(),
+    };
+    let flow2_key = AccountKey {
+      provider_id: ProviderId::flow(),
+      uuid: "00000000-0000-4000-8000-000000000703".to_string(),
+    };
+    let flow3_key = AccountKey {
+      provider_id: ProviderId::flow(),
+      uuid: "00000000-0000-4000-8000-000000000704".to_string(),
+    };
+
+    let mut muse_acc = make_test_account(ProviderId::muse(), &muse_key.uuid, "Muse-Director");
+    muse_acc.auth_state = AuthState::Authenticated;
+
+    let mut f1 = make_test_account(ProviderId::flow(), &flow1_key.uuid, "Flow-1");
+    f1.auth_state = AuthState::Authenticated;
+    f1.quota_text = Some("200 credits".to_string());
+
+    let mut f2 = make_test_account(ProviderId::flow(), &flow2_key.uuid, "Flow-2");
+    f2.auth_state = AuthState::Authenticated;
+    f2.quota_text = Some("1200 credits".to_string());
+
+    let mut f3 = make_test_account(ProviderId::flow(), &flow3_key.uuid, "Flow-3");
+    f3.auth_state = AuthState::Authenticated;
+    f3.quota_text = Some("0 credits (depleted)".to_string());
+    f3.quota_percent = Some(0);
+
+    {
+      let mut locked = mgr.inner.lock().await;
+      locked.store.accounts = vec![muse_acc, f1, f2, f3];
+      locked.store.group_chats.push(GroupChatRecord {
+        id: "g-flow-orch".to_string(),
+        name: "Muse + Flow Studio".to_string(),
+        members: vec![
+          muse_key.clone(),
+          flow1_key.clone(),
+          flow2_key.clone(),
+          flow3_key.clone(),
+        ],
+        created_at_ms: 1,
+        messages: vec![],
+        shared_context: String::new(),
+        shared_skills: vec![],
+        member_roles: vec![],
+        workflow_mode: GroupWorkflowMode::A2aRelay,
+        max_relay_hops: 5,
+        thread_bindings: vec![],
+      });
+    }
+
+    // Muse receives [Flow Remote Control Capabilities] prompt; Flow itself does not.
+    let (_, _, muse_prompt, _) = mgr
+      .build_turn_prompt_for_member("g-flow-orch", &muse_key, 0, "m1", "u1", "Make a clip", None, 0)
+      .await
+      .unwrap();
+    assert!(muse_prompt.contains("[Flow Remote Control Capabilities]"));
+    assert!(muse_prompt.contains("@Flow-1"));
+
+    let (_, _, flow_prompt, _) = mgr
+      .build_turn_prompt_for_member("g-flow-orch", &flow1_key, 0, "m2", "u1", "Make a clip", None, 0)
+      .await
+      .unwrap();
+    assert!(!flow_prompt.contains("[Flow Remote Control Capabilities]"));
+
+    // Batch command spreads across Flow-2 (1200 credits) and Flow-1 (200 credits), skipping depleted Flow-3
+    {
+      let mut locked = mgr.inner.lock().await;
+      let eligible = SessionManager::collect_group_eligible_members_locked(&locked, 0);
+      let muse_reply = "@Flow\n```flow-cmd\n[{\"mode\":\"text_to_video\",\"prompt\":\"Shot 1\"},{\"mode\":\"text_to_video\",\"prompt\":\"Shot 2\"}]\n```";
+      let hops = SessionManager::select_a2a_flow_or_member_hops_locked(
+        &mut locked,
+        "g-flow-orch",
+        muse_reply,
+        &muse_key,
+        &eligible,
+        &[muse_key.clone()],
+        10_000,
+      )
+      .expect("should resolve Flow batch hops");
+      assert_eq!(hops.len(), 2);
+      assert_eq!(hops[0].0, flow2_key);
+      assert_eq!(hops[1].0, flow1_key);
+    }
+
+    let wf = mgr
+      .update_group_workflow("g-flow-orch".to_string(), GroupWorkflowMode::A2aRelay, 6)
+      .await
+      .unwrap();
+    assert_eq!(wf.group_chats[0].max_relay_hops, 6);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
   }
 }

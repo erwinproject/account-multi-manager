@@ -1,3 +1,4 @@
+mod flow_bridge;
 mod group_transport;
 mod platform;
 mod protocol_client;
@@ -626,6 +627,31 @@ async fn reveal_downloaded_file(
     return Err("Only the account manager view can open the downloads folder".to_string());
   }
   mgr.reveal_downloaded_file(download_id).await
+}
+
+#[tauri::command]
+async fn reveal_local_media_file(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  local_path: String,
+) -> Result<(), String> {
+  if webview.label() != "manager" {
+    return Err("Only the account manager view can open local media files".to_string());
+  }
+  mgr.reveal_local_media_file(&local_path).await
+}
+
+#[tauri::command]
+async fn export_local_media_file(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  local_path: String,
+) -> Result<String, String> {
+  if webview.label() != "manager" {
+    return Err("Only the account manager view can export local media files".to_string());
+  }
+  mgr.export_local_media_file(&app, &local_path).await
 }
 
 #[tauri::command]
@@ -1971,6 +1997,8 @@ pub fn run() {
       reload_account,
       clear_account_data,
       reveal_downloaded_file,
+      reveal_local_media_file,
+      export_local_media_file,
       switch_account,
       set_modal_active,
       set_ui_zoom,
