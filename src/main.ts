@@ -4350,7 +4350,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           ${info?.updatedAt ? `<div class="modal-hint">${tHtml("更新时间：{0}", escapeHtml(info.updatedAt))}</div>` : ""}
           <div class="modal-footer">
             <button id="modal-cancel-btn" class="btn" type="button">${tHtml("关闭")}</button>
-            <button id="community-open-github-btn" class="btn" data-github-url="${escapeHtml(info?.githubUrl || "https://github.com/ldjx7/multi-agent-account-manager/discussions")}" type="button">${tHtml("GitHub 讨论区")}</button>
+            <button id="community-open-github-btn" class="btn" data-github-url="${escapeHtml(info?.githubUrl || "https://github.com/erwinproject/account-multi-manager/discussions")}" type="button">${tHtml("GitHub 讨论区")}</button>
             <button id="community-refresh-btn" class="btn primary" type="button" ${modal.loading ? "disabled" : ""}>${modal.loading ? t("刷新中...") : t("刷新二维码")}</button>
           </div>
         </div>
@@ -7463,7 +7463,7 @@ function renderNativeDirectStageCard(
     const presence = resolveAccountPresence(state, acc);
     const presenceDotHtml = `<span class="wx-hdr-presence ${presence.state}" title="${escapeHtml(presence.label)}"></span>`;
     const modeSegHtml = isPureNative
-      ? `<span class="wx-stage-mode-pill proto" title="${tHtml("{0} 原生协议通道", isCue ? "Cue" : "小豆")}">${tHtml("⚡ 原生协议")}</span>`
+      ? `<span class="wx-stage-mode-pill proto" title="${tHtml("{0} 原生协议通道", isCue ? "Cue" : "Xiaodou")}">${tHtml("⚡ 原生协议")}</span>`
       : `
         <div class="wx-mode-seg" role="group" aria-label="${tHtml("对话模式切换")}">
           <span class="wx-mode-opt active">${tHtml("⚡ 协议")}</span>

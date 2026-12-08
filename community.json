@@ -1,11 +1,11 @@
 {
   "title": "Join the Multi Agent AI Community",
   "subtitle": "Bug reports · New AI platform requests · Multi-account tips & workflows",
-  "qrUrl": "https://raw.githubusercontent.com/ldjx7/multi-agent-account-manager/main/public/community-qr.jpg",
-  "wechatQrUrl": "https://raw.githubusercontent.com/ldjx7/multi-agent-account-manager/main/public/community-wechat-qr.jpg",
+  "qrUrl": "https://raw.githubusercontent.com/erwinproject/account-multi-manager/main/public/community-qr.jpg",
+  "wechatQrUrl": "https://raw.githubusercontent.com/erwinproject/account-multi-manager/main/public/community-wechat-qr.jpg",
   "wechatId": "1134249277",
   "telegramUrl": "https://t.me/+MvesIGdQFGxiODk9",
   "groupTip": "Scan the QR code to join the QQ group (1134249277) or WeChat group, or join the Telegram group directly.",
-  "githubUrl": "https://github.com/ldjx7/multi-agent-account-manager/discussions",
+  "githubUrl": "https://github.com/erwinproject/account-multi-manager/discussions",
   "updatedAt": "2026-12-03"
 }
