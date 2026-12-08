@@ -349,7 +349,8 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
     if (location.protocol !== 'https:') return;
     if (window !== window.top) return;
     const initHost = (location.hostname || '').toLowerCase();
-    const isPrimaryHost = initHost === 'muse.ai' || initHost.endsWith('.muse.ai') || initHost === 'app.hark.com' || initHost.endsWith('.hark.com') || initHost === 'cue.im' || initHost.endsWith('.cue.im') || initHost === 'manus.im' || initHost.endsWith('.manus.im') || initHost === 'doubao.com' || initHost.endsWith('.doubao.com');
+    const isFlowInitHost = initHost === 'flow.google.com' || initHost.endsWith('.flow.google.com') || initHost === 'labs.google' || initHost.endsWith('.labs.google') || initHost === 'labs.google.com' || initHost.endsWith('.labs.google.com');
+    const isPrimaryHost = initHost === 'muse.ai' || initHost.endsWith('.muse.ai') || initHost === 'app.hark.com' || initHost.endsWith('.hark.com') || initHost === 'cue.im' || initHost.endsWith('.cue.im') || initHost === 'manus.im' || initHost.endsWith('.manus.im') || initHost === 'doubao.com' || initHost.endsWith('.doubao.com') || isFlowInitHost;
     const origFetch = window.fetch;
     const authCheck = window.__maamAuthCheck || {
       status: 'unknown',
@@ -861,6 +862,49 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
             return;
           }
           authCheck.checkedAt = Date.now();
+        } else if (
+          curHost === 'flow.google.com' || curHost.endsWith('.flow.google.com') ||
+          curHost === 'labs.google' || curHost.endsWith('.labs.google') ||
+          curHost === 'labs.google.com' || curHost.endsWith('.labs.google.com')
+        ) {
+          const paths = (location.pathname || '').toLowerCase().startsWith('/fx')
+            ? ['/fx/api/auth/session', '/api/auth/session']
+            : ['/api/auth/session', '/fx/api/auth/session'];
+          for (const ep of paths) {
+            const r = await fetchFn.call(window, ep, {
+              credentials: 'include',
+              cache: 'no-store',
+              headers: { Accept: 'application/json' }
+            });
+            if (r && (r.status === 401 || r.status === 403)) {
+              markAuthInvalid('flow_' + r.status);
+              return;
+            }
+            if (r && r.ok) {
+              const ct = (r.headers && r.headers.get('content-type')) || '';
+              if (!ct.includes('json')) continue;
+              const j = await r.json().catch(() => null);
+              if (j && typeof j === 'object' && !Array.isArray(j)) {
+                const u = j.user && typeof j.user === 'object' ? j.user : null;
+                if (u && (u.email || u.name || u.id)) {
+                  if (typeof u.email === 'string' && u.email.includes('@')) {
+                    window.__maamApiEmail = u.email.trim().toLowerCase();
+                  }
+                  const nm = String(u.name || '').trim();
+                  if (nm) window.__maamApiName = nm;
+                  const av = String(u.image || u.picture || '').trim();
+                  if (av) window.__maamApiAvatar = av;
+                  markAuthOk();
+                  return;
+                }
+                if (Object.keys(j).length === 0) {
+                  markAuthInvalid('flow_empty_session');
+                  return;
+                }
+              }
+            }
+          }
+          authCheck.checkedAt = Date.now();
         }
       } catch (_) {
         authCheck.checkedAt = Date.now();
@@ -916,6 +960,7 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
         }
         return;
       }
+      if (!(curHost === 'muse.ai' || curHost.endsWith('.muse.ai'))) return;
       const tpGlobal = globalThis.TURBOPACK;
       if (!tpGlobal || Array.isArray(tpGlobal) || typeof tpGlobal.push !== 'function') return;
       window.__maamQuotaInflight = true;
@@ -995,6 +1040,16 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
       try {
         const fetchFn = typeof origFetch === 'function' ? origFetch : window.fetch;
         const curHost = (location.hostname || '').toLowerCase();
+        if (
+          curHost === 'flow.google.com' || curHost.endsWith('.flow.google.com') ||
+          curHost === 'labs.google' || curHost.endsWith('.labs.google') ||
+          curHost === 'labs.google.com' || curHost.endsWith('.labs.google.com')
+        ) {
+          if (typeof window.__maamVerifySession === 'function') {
+            await window.__maamVerifySession(false);
+          }
+          return;
+        }
         if (curHost === 'app.hark.com' || curHost.endsWith('.hark.com')) {
           if (typeof fetchFn === 'function') {
             try {
@@ -1216,7 +1271,7 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
               try {
                 const parsedUrl = new URL(reqUrl || '', location.origin);
                 if (
-                  (parsedUrl.origin === location.origin && parsedUrl.pathname.startsWith('/api/')) ||
+                  (parsedUrl.origin === location.origin && (parsedUrl.pathname.startsWith('/api/') || (isFlowInitHost && parsedUrl.pathname.startsWith('/fx/api/')))) ||
                   (parsedUrl.hostname === 'api.manus.im' && parsedUrl.pathname.startsWith('/'))
                 ) {
                   reqPath = parsedUrl.pathname;
@@ -1232,7 +1287,7 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
                 !reqPath.startsWith('/api/marketing/')
               ) {
                 if (res.status === 401) {
-                  if (initHost.endsWith('muse.ai') && reqPath !== '/api/auth/check' && reqPath !== '/api/client-version') {
+                  if ((initHost.endsWith('muse.ai') && reqPath !== '/api/auth/check' && reqPath !== '/api/client-version') || isFlowInitHost) {
                     if (typeof window.__maamVerifySession === 'function') {
                       window.__maamVerifySession(true);
                     }
@@ -1599,17 +1654,23 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
     } catch (_) {}
     const host = (location.hostname || '').toLowerCase();
     const path = (location.pathname || '').toLowerCase();
+    const isFlowHost =
+      host === 'flow.google.com' || host.endsWith('.flow.google.com') ||
+      host === 'labs.google' || host.endsWith('.labs.google') ||
+      host === 'labs.google.com' || host.endsWith('.labs.google.com');
     const isPrimary =
       host === 'muse.ai' || host.endsWith('.muse.ai') ||
       host === 'app.hark.com' || host.endsWith('.hark.com') ||
       host === 'cue.im' || host.endsWith('.cue.im') ||
       host === 'manus.im' || host.endsWith('.manus.im') ||
-      host === 'doubao.com' || host.endsWith('.doubao.com');
+      host === 'doubao.com' || host.endsWith('.doubao.com') ||
+      isFlowHost;
     const isMetaAccountCenter = host === 'accountscenter.meta.com';
     const isExternalLoginHost =
       host === 'meta.com' || host.endsWith('.meta.com') ||
       host === 'facebook.com' || host.endsWith('.facebook.com') ||
-      host === 'appleid.apple.com';
+      host === 'appleid.apple.com' ||
+      host === 'accounts.google.com' || host.endsWith('.accounts.google.com');
     const makeLoggedOut = (staleSession = false) => {
       window.__maamQuota = null;
       window.__maamQuotaDetail = null;
@@ -1674,13 +1735,17 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
     };
     const activeEl = document.activeElement;
     const hasFocusedInput = Boolean(activeEl && activeEl.tagName === 'INPUT' && !activeEl.disabled && !activeEl.readOnly);
-    const hasChatComposer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).some((el) => {
+    const hasChatComposer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]')).some((el) => {
       if (el.disabled || el.readOnly) return false;
+      const role = (el.getAttribute && el.getAttribute('role')) || '';
+      const typ = (el.getAttribute && el.getAttribute('type')) || '';
+      const hint = ((el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('placeholder'))) || '');
+      if (role === 'searchbox' || typ === 'search' || /\bsearch\b|搜索|cari/i.test(hint)) return false;
       const r = el.getBoundingClientRect();
       return r.width > 120 && r.height > 20;
     });
     if (isExternalLoginHost) {
-      if (/^\/(login|signin|signup|auth)\b/.test(path) || hasVisibleLoginInput()) {
+      if (/^\/(login|signin|signup|auth|v3\/signin|servicelogin|interactive|o\/oauth2)\b/i.test(path) || hasVisibleLoginInput()) {
         return makeLoggedOut(false);
       }
       if (isMetaAccountCenter && document.readyState !== 'loading') {
@@ -1756,8 +1821,32 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
       return makeLoggedOut(false);
     }
     const bodyText = (document.body && document.body.innerText) || '';
+    const isElVisible = (el) => {
+      if (!el || !el.isConnected) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 12 || r.height < 12) return false;
+      try {
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+      } catch (_) {}
+      return true;
+    };
+    const hasFlowSignedInDom = isFlowHost && Array.from(document.querySelectorAll(
+      'img[src*="googleusercontent.com"], button[aria-label*="Google Account" i], a[aria-label*="Google Account" i], [aria-label*="Google Account:" i], a[href*="SignOut"]'
+    )).some((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width >= 16 && r.height >= 16 && isElVisible(el);
+    });
+    const hasFlowSignInCta = isFlowHost && (
+      Array.from(document.querySelectorAll('a[href*="accounts.google.com"]')).some(isElVisible) ||
+      Array.from(document.querySelectorAll('button, a, [role="button"]')).some((el) => {
+        if (!isElVisible(el)) return false;
+        const txt = ((el.innerText || el.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim();
+        return /^(?:sign in|log in|create with flow|登录|立即登录|masuk)$/i.test(txt);
+      })
+    );
     const isDomLoginSuspected =
-      (!hasChatComposer && !/^\/(settings|profile|account)\b/.test(path) && (hasVisibleLoginInput() || hasFocusedInput)) ||
+      (!hasChatComposer && !/^\/(settings|profile|account)\b/.test(path) && (hasVisibleLoginInput() || (!isFlowHost && hasFocusedInput))) ||
       (!hasChatComposer && /登录或创建账户|登录\s*Muse|Log in to Muse|使用其他账户|Use another account|Log in or sign up|Sign in to|登录以继续|通过 Google 继续|Continue with Google|通过 Apple 继续|Continue with Apple|Continue with email|使用邮箱继续|输入验证码|验证码|verification code|enter the code|enter code|check your email|检查你的邮箱|手机号或邮箱/i.test(bodyText));
     if (isDomLoginSuspected) {
       if (host.endsWith('muse.ai')) {
@@ -1828,7 +1917,10 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
         }
         return makePageError(isDegradedMuseSettings ? 'Session error; please sign out or clear cache and sign in again' : 'Page error; please check your proxy or clear cache and sign in again');
       }
-      if (!/^\/(settings|profile|account)\b/.test(path) && (!ac || ac.status !== 'ok')) {
+      if (!/^\/(settings|profile|account)\b/.test(path) && !(isFlowHost && hasFlowSignedInDom) && (!ac || ac.status !== 'ok')) {
+        if (isFlowHost && hasFlowSignInCta) {
+          return makeLoggedOut(false);
+        }
         return makeLoading();
       }
     }
@@ -1849,6 +1941,8 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
         '[data-testid*="user" i] img',
         'header [class*="avatar" i] img',
         'nav [class*="avatar" i] img',
+        'button[aria-label*="Google Account" i] img',
+        'img[src*="googleusercontent.com"]',
         'button[aria-label*="Profile" i] img',
         'button[aria-label*="Account" i] img',
         'button[aria-label*="User" i] img',
@@ -2006,6 +2100,9 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
 
       if (window.__maamQuota && window.__maamQuota.text && window.__maamQuota.text !== '100% Quota Remaining') {
         return { text: window.__maamQuota.text, pct: window.__maamQuota.pct, detail: null };
+      }
+      if (isFlowHost) {
+        return { text: '', pct: null, detail: null };
       }
       return { text: 'Syncing quota…', pct: null, detail: null };
     };
@@ -16269,6 +16366,10 @@ impl SessionManager {
                     if let Ok(u) = Url::parse("https://chatgpt.com/dots") {
                       let _ = wv.navigate(u);
                     }
+                  } else if key.provider_id.is_flow() {
+                    if let Ok(u) = Url::parse("https://flow.google.com/") {
+                      let _ = wv.navigate(u);
+                    }
                   }
                 }
               } else if !probe.page_error.is_empty() {
@@ -19507,6 +19608,10 @@ impl SessionManager {
                 if let Ok(u) = Url::parse("https://chatgpt.com/dots") {
                   let _ = main_wv.navigate(u);
                 }
+              } else if key.provider_id.is_flow() {
+                if let Ok(u) = Url::parse("https://flow.google.com/") {
+                  let _ = main_wv.navigate(u);
+                }
               }
             }
             has_confirmed_auth = false;
@@ -19898,33 +20003,73 @@ impl SessionManager {
         let Ok(url) = Url::parse(&spec.info.entry_url) else {
           return;
         };
+        let fallback_url = if key.provider_id.is_flow() {
+          Some(url.clone())
+        } else {
+          None
+        };
+        let target_url = if key.provider_id.is_flow() {
+          locked
+            .warm_pool
+            .get(&key)
+            .and_then(|entry| entry.last_url.as_ref())
+            .filter(|last| crate::providers::is_verified_callback_origin(&spec, last))
+            .cloned()
+            .unwrap_or(url)
+        } else {
+          url
+        };
 
         #[cfg(target_os = "macos")]
-        let platform_target = Uuid::parse_str(&key.uuid).ok().map(|uuid| (url, uuid));
+        let platform_target = Uuid::parse_str(&key.uuid)
+          .ok()
+          .map(|uuid| (target_url, fallback_url, uuid));
 
         #[cfg(windows)]
         let platform_target = locked
           .warm_pool
           .get(&key)
           .and_then(|entry| app.get_webview(&entry.webview_label))
-          .map(|webview| (url, webview));
+          .map(|webview| (target_url, fallback_url, webview));
 
         platform_target
       };
 
-      let Some((url, handle)) = url_opt else {
+      let Some((url, fallback_url, handle)) = url_opt else {
         return;
       };
 
       #[cfg(target_os = "macos")]
-      let summary_res = platform::read_macos_cookies_for_url(app, handle, url)
+      let mut summary_res = platform::read_macos_cookies_for_url(app, handle, url.clone())
+        .await
+        .map(|(_, summary)| summary);
+
+      #[cfg(target_os = "macos")]
+      if let (Ok(ref summary), Some(fb_url)) = (&summary_res, fallback_url) {
+        if summary.expires_at_ms.is_none() && !summary.session_only && fb_url != url {
+          if let Ok((_, fb_summary)) = platform::read_macos_cookies_for_url(app, handle, fb_url).await {
+            if fb_summary.expires_at_ms.is_some() || fb_summary.session_only {
+              summary_res = Ok(fb_summary);
+            }
+          }
+        }
+      }
+
+      #[cfg(windows)]
+      let mut summary_res = Self::read_windows_webview_cookies(handle.clone(), url.clone())
         .await
         .map(|(_, summary)| summary);
 
       #[cfg(windows)]
-      let summary_res = Self::read_windows_webview_cookies(handle, url)
-        .await
-        .map(|(_, summary)| summary);
+      if let (Ok(ref summary), Some(fb_url)) = (&summary_res, fallback_url) {
+        if summary.expires_at_ms.is_none() && !summary.session_only && fb_url != url {
+          if let Ok((_, fb_summary)) = Self::read_windows_webview_cookies(handle, fb_url).await {
+            if fb_summary.expires_at_ms.is_some() || fb_summary.session_only {
+              summary_res = Ok(fb_summary);
+            }
+          }
+        }
+      }
 
       if let Ok(summary) = summary_res {
         self.apply_cookie_expiry_summary(app, &key, summary).await;
@@ -26136,5 +26281,19 @@ mod tests {
     assert!(!SessionManager::is_probable_download_url(
       &Url::parse("https://example.com/docs/overview").unwrap()
     ));
+  }
+
+  #[cfg(desktop)]
+  #[test]
+  fn flow_identity_probe_includes_flow_and_labs_hosts() {
+    assert!(LOGIN_CAPTURE_INIT_JS.contains("flow.google.com"));
+    assert!(LOGIN_CAPTURE_INIT_JS.contains("labs.google"));
+    assert!(LOGIN_CAPTURE_INIT_JS.contains("labs.google.com"));
+    assert!(LOGIN_CAPTURE_INIT_JS.contains("/fx/api/auth/session"));
+    assert!(IDENTITY_PROBE_JS.contains("flow.google.com"));
+    assert!(IDENTITY_PROBE_JS.contains("labs.google"));
+    assert!(IDENTITY_PROBE_JS.contains("labs.google.com"));
+    assert!(IDENTITY_PROBE_JS.contains("accounts.google.com"));
+    assert!(IDENTITY_PROBE_JS.contains("hasFlowSignedInDom"));
   }
 }

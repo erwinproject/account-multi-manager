@@ -196,7 +196,8 @@ class AccountWebActivity : AppCompatActivity() {
                 if (window.__maamNetHooked) return;
                 window.__maamNetHooked = true;
                 const initHost = (location.hostname || '').toLowerCase();
-                const isPrimaryHost = initHost === 'muse.ai' || initHost.endsWith('.muse.ai') || initHost === 'app.hark.com' || initHost.endsWith('.hark.com') || initHost === 'cue.im' || initHost.endsWith('.cue.im') || initHost === 'manus.im' || initHost.endsWith('.manus.im') || initHost === 'doubao.com' || initHost.endsWith('.doubao.com');
+                const isFlowInitHost = initHost === 'flow.google.com' || initHost.endsWith('.flow.google.com') || initHost === 'labs.google' || initHost.endsWith('.labs.google') || initHost === 'labs.google.com' || initHost.endsWith('.labs.google.com');
+                const isPrimaryHost = initHost === 'muse.ai' || initHost.endsWith('.muse.ai') || initHost === 'app.hark.com' || initHost.endsWith('.hark.com') || initHost === 'cue.im' || initHost.endsWith('.cue.im') || initHost === 'manus.im' || initHost.endsWith('.manus.im') || initHost === 'doubao.com' || initHost.endsWith('.doubao.com') || isFlowInitHost;
                 const setQuota = (text, pct) => {
                   if (!text) return;
                   const cleanPct = typeof pct === 'number' && Number.isFinite(pct)
@@ -678,21 +679,25 @@ class AccountWebActivity : AppCompatActivity() {
                   return parts.length >= 2 ? parts.slice(-2).join('.') : h;
                 };
                 const customBase = isCustom ? baseDomain(customHost) : '';
+                const isFlowHost =
+                  host === 'flow.google.com' || host.endsWith('.flow.google.com') ||
+                  host === 'labs.google' || host.endsWith('.labs.google') ||
+                  host === 'labs.google.com' || host.endsWith('.labs.google.com');
                 const isPrimary = isCustom
                   ? (matchesDomain(host, customHost) || matchesDomain(host, customBase))
-                  : (host === 'muse.ai' || host.endsWith('.muse.ai') || host === 'app.hark.com' || host.endsWith('.hark.com') || host === 'cue.im' || host.endsWith('.cue.im') || host === 'manus.im' || host.endsWith('.manus.im') || host === 'doubao.com' || host.endsWith('.doubao.com'));
+                  : (host === 'muse.ai' || host.endsWith('.muse.ai') || host === 'app.hark.com' || host.endsWith('.hark.com') || host === 'cue.im' || host.endsWith('.cue.im') || host === 'manus.im' || host.endsWith('.manus.im') || host === 'doubao.com' || host.endsWith('.doubao.com') || isFlowHost);
                 const isExternalLoginHost =
                   host === 'meta.com' || host.endsWith('.meta.com') ||
                   host === 'facebook.com' || host.endsWith('.facebook.com') ||
                   host === 'appleid.apple.com' ||
+                  host === 'accounts.google.com' || host.endsWith('.accounts.google.com') ||
                   (isCustom && (
                     matchesDomain(host, 'auth.openai.com') ||
                     matchesDomain(host, 'auth0.openai.com') ||
                     matchesDomain(host, 'accounts.anthropic.com') ||
                     matchesDomain(host, 'accounts.x.ai') ||
                     matchesDomain(host, 'login.microsoftonline.com') ||
-                    matchesDomain(host, 'login.live.com') ||
-                    matchesDomain(host, 'accounts.google.com')
+                    matchesDomain(host, 'login.live.com')
                   ));
                 const makeLoggedOut = () => {
                   window.__maamQuota = null;
@@ -716,13 +721,17 @@ class AccountWebActivity : AppCompatActivity() {
                   }
                   return false;
                 };
-                const hasChatComposer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).some((el) => {
+                const hasChatComposer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]')).some((el) => {
                   if (el.disabled || el.readOnly) return false;
+                  const role = (el.getAttribute && el.getAttribute('role')) || '';
+                  const typ = (el.getAttribute && el.getAttribute('type')) || '';
+                  const hint = ((el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('placeholder'))) || '');
+                  if (role === 'searchbox' || typ === 'search' || /\bsearch\b|搜索|cari/i.test(hint)) return false;
                   const r = el.getBoundingClientRect();
                   return r.width > 120 && r.height > 20;
                 });
                 if (isExternalLoginHost) {
-                  if (/^\/(login|signin|signup|auth)\b/.test(path) || hasVisibleLoginInput()) {
+                  if (/^\/(login|signin|signup|auth|v3\/signin|servicelogin|interactive|o\/oauth2)\b/i.test(path) || hasVisibleLoginInput()) {
                     return makeLoggedOut();
                   }
                   return makeLoading();
@@ -745,6 +754,30 @@ class AccountWebActivity : AppCompatActivity() {
                   return makeLoggedOut();
                 }
                 const bodyText = (document.body && document.body.innerText) || '';
+                const isElVisible = (el) => {
+                  if (!el || !el.isConnected) return false;
+                  const r = el.getBoundingClientRect();
+                  if (r.width < 12 || r.height < 12) return false;
+                  try {
+                    const st = getComputedStyle(el);
+                    if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                  } catch (_) {}
+                  return true;
+                };
+                const hasFlowSignedInDom = isFlowHost && Array.from(document.querySelectorAll(
+                  'img[src*="googleusercontent.com"], button[aria-label*="Google Account" i], a[aria-label*="Google Account" i], [aria-label*="Google Account:" i], a[href*="SignOut"]'
+                )).some((el) => {
+                  const r = el.getBoundingClientRect();
+                  return r.width >= 16 && r.height >= 16 && isElVisible(el);
+                });
+                const hasFlowSignInCta = isFlowHost && (
+                  Array.from(document.querySelectorAll('a[href*="accounts.google.com"]')).some(isElVisible) ||
+                  Array.from(document.querySelectorAll('button, a, [role="button"]')).some((el) => {
+                    if (!isElVisible(el)) return false;
+                    const txt = ((el.innerText || el.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim();
+                    return /^(?:sign in|log in|create with flow|登录|立即登录|masuk)$/i.test(txt);
+                  })
+                );
                 const isDomLoginSuspected =
                   (!hasChatComposer && !/^\/(settings|profile|account)\b/.test(path) && hasVisibleLoginInput()) ||
                   (!hasChatComposer && /登录或创建账户|Log in or sign up|Sign in to|登录以继续|通过 Google 继续|Continue with Google|通过 Apple 继续|Continue with Apple/i.test(bodyText));
@@ -818,6 +851,62 @@ class AccountWebActivity : AppCompatActivity() {
                   }
                   return JSON.stringify({ auth: true, loggedOut: false, typed: dbState.name || typed, email: '', avatar: dbState.avatar || '', quotaText: '', quotaPct: null, quotaDetail: '' });
                 }
+                if (isFlowHost) {
+                  const flState = window.__maamFlowAuth || (window.__maamFlowAuth = { status: 'unknown', checkedAt: 0, inflight: false, email: '' });
+                  const nowTs = Date.now();
+                  if (!flState.inflight && (!flState.checkedAt || nowTs - flState.checkedAt > 12000)) {
+                    flState.inflight = true;
+                    const fetchFn = window.__maamOrigFetch || window.fetch;
+                    const epList = path.startsWith('/fx') ? ['/fx/api/auth/session', '/api/auth/session'] : ['/api/auth/session', '/fx/api/auth/session'];
+                    (async () => {
+                      try {
+                        for (const ep of epList) {
+                          const r = await fetchFn.call(window, ep, { credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' } });
+                          if (r && (r.status === 401 || r.status === 403)) {
+                            flState.status = 'invalid';
+                            return;
+                          }
+                          if (r && r.ok) {
+                            const ct = (r.headers && r.headers.get('content-type')) || '';
+                            if (!ct.includes('json')) continue;
+                            const j = await r.json().catch(() => null);
+                            if (j && typeof j === 'object' && !Array.isArray(j)) {
+                              const u = j.user && typeof j.user === 'object' ? j.user : null;
+                              if (u && (u.email || u.name || u.id)) {
+                                flState.status = 'ok';
+                                if (typeof u.email === 'string' && u.email.includes('@')) {
+                                  flState.email = u.email.trim().toLowerCase();
+                                  window.__maamApiEmail = flState.email;
+                                }
+                                return;
+                              }
+                              if (Object.keys(j).length === 0) {
+                                flState.status = 'invalid';
+                                return;
+                              }
+                            }
+                          }
+                        }
+                        if (flState.status === 'unknown') flState.status = 'unsupported';
+                      } catch (_) {
+                      } finally {
+                        flState.checkedAt = Date.now();
+                        flState.inflight = false;
+                      }
+                    })();
+                  }
+                  if (flState.status === 'invalid') {
+                    return makeLoggedOut();
+                  }
+                  if (!hasChatComposer && !hasFlowSignedInDom) {
+                    if (hasFlowSignInCta && flState.status !== 'ok') {
+                      return makeLoggedOut();
+                    }
+                    if (flState.status !== 'ok') {
+                      return makeLoading();
+                    }
+                  }
+                }
                 const bad = /^(support|privacy|help|legal|press|noreply|no-reply|info|security|contact|abuse|feedback|sales|terms)@/i;
                 const re = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
                 const candidates = [];
@@ -840,7 +929,7 @@ class AccountWebActivity : AppCompatActivity() {
                 const textMatches = bodyText.match(re);
                 if (textMatches) candidates.push(...textMatches);
                 const extractAvatar = () => {
-                  const list = document.querySelectorAll('[data-hatch-media-owner="avatar-layer"], [data-hatch-avatar-host] img, [data-hatch-avatar-host] video, [class*="hatch-avatar"] img, [class*="avatar" i] img');
+                  const list = document.querySelectorAll('[data-hatch-media-owner="avatar-layer"], [data-hatch-avatar-host] img, [data-hatch-avatar-host] video, [class*="hatch-avatar"] img, button[aria-label*="Google Account" i] img, img[src*="googleusercontent.com"], [class*="avatar" i] img');
                   for (const el of list) {
                     if (el.closest && el.closest('.landing-rebus-avatar-slot')) continue;
                     const r = el.getBoundingClientRect();
@@ -966,10 +1055,10 @@ class AccountWebActivity : AppCompatActivity() {
                 if ((host === 'app.hark.com' || host.endsWith('.hark.com')) && typeof window.__maamRefreshHarkQuota === 'function') {
                   window.__maamRefreshHarkQuota(false);
                 }
-                let qText = isCustom ? '' : 'Syncing quota…';
+                let qText = (isCustom || isFlowHost) ? '' : 'Syncing quota…';
                 let qPct = -1;
                 let qDetailStr = '';
-                let dObj = isCustom ? null : (window.__maamQuotaDetail || null);
+                let dObj = (isCustom || isFlowHost) ? null : (window.__maamQuotaDetail || null);
                 if (!isCustom && !dObj) {
                   try {
                     const cached = localStorage.getItem('__maam_cached_quota_detail_v2__');
