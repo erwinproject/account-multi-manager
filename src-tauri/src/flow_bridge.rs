@@ -386,16 +386,14 @@ pub fn strip_relay_headers_and_mentions(raw_text: &str) -> String {
       body = body[first_nl + 1..].trim().to_string();
     }
   }
-  let mut cleaned_tokens = Vec::new();
-  let mut leading = true;
-  for tok in body.split_whitespace() {
-    if leading && tok.starts_with('@') && tok.len() > 1 {
-      continue;
-    }
-    leading = false;
-    cleaned_tokens.push(tok);
+  let mut tokens: Vec<&str> = body.split_whitespace().collect();
+  while tokens.first().is_some_and(|t| t.starts_with('@') && t.len() > 1) {
+    tokens.remove(0);
   }
-  let out = cleaned_tokens.join(" ").trim().to_string();
+  while tokens.last().is_some_and(|t| t.starts_with('@') && t.len() > 1) {
+    tokens.pop();
+  }
+  let out = tokens.join(" ").trim().to_string();
   if out.is_empty() {
     body
   } else {
@@ -500,7 +498,8 @@ pub fn build_flow_capability_prompt(flow_aliases: &[String]) -> String {
   format!(
     "[Flow Remote Control Capabilities]\n\
     You can remotely operate Google Flow (Veo video & Imagen image generation) through this app.\n\
-    - Mention {aliases_hint} in your reply AND include one ```flow-cmd JSON block (or a JSON array for parallel multi-shot generation).\n\
+    - ONLY mention {aliases_hint} when you are ready to trigger generation now, AND include a ```flow-cmd JSON block (or JSON array for parallel multi-shot generation) containing a clean visual generation prompt in \"prompt\" (no conversational status notes).\n\
+    - IMPORTANT: Do NOT mention @Flow or any Flow account @alias in your text if you are NOT issuing a ```flow-cmd``` block in the same reply, because mentioning it triggers Flow immediately.\n\
     - Schema fields: action (\"generate\"|\"new_project\"|\"open_project\"|\"status\"), project (\"current\"|\"new\"|URL), mode (\"auto\"|\"text_to_video\"|\"frames_to_video\"|\"ingredients_to_video\"|\"text_to_image\"), prompt, model (e.g. \"Veo 3 Fast\", \"Veo 3 Quality\", \"Imagen 4\"), aspectRatio (\"16:9\"|\"9:16\"|\"1:1\"), outputs (1..4), referenceImages ([\"latest\"] or [\"all\"]), account (\"auto\" or alias), returnToSender (true).\n\
     - Example:\n\
     @Flow\n\
@@ -1209,23 +1208,42 @@ pub fn build_flow_start_job_js(
           return;
         }
 
+        const findComposerCard = (comp) => {
+          if (!comp) return document;
+          const compRect = comp.getBoundingClientRect();
+          let cur = comp.parentElement;
+          for (let d = 0; cur && d < 6; d++) {
+            const r = cur.getBoundingClientRect();
+            const btns = queryAllDeep('button, [role="button"]', cur).filter((b) => isVis(b, 16, 16));
+            if (btns.length >= 2 && r.height > compRect.height + 20 && r.height < 420 && r.width >= compRect.width) {
+              return cur;
+            }
+            cur = cur.parentElement;
+          }
+          return comp.closest('form') || comp.parentElement?.parentElement || document;
+        };
+
         const baselineMedia = snapshotDomMedia();
         const baseLogLen = Array.isArray(window.__maamFlowMediaLog) ? window.__maamFlowMediaLog.length : 0;
 
         if (cmd.mode && cmd.mode !== 'auto') {
           job.step = `Switching Flow mode (${cmd.mode})…`;
+          const card = findComposerCard(composer);
           const modeRe =
             cmd.mode === 'text_to_video' ? /text\s*to\s*video/i :
             cmd.mode === 'frames_to_video' ? /frames?\s*to\s*video/i :
             cmd.mode === 'ingredients_to_video' ? /ingredients?\s*to\s*video/i :
             /(?:create\s*image|text\s*to\s*image|\bimage\b)/i;
-          let modeTarget = findClickByRegex(modeRe);
+          let modeTarget = findClickByRegex(modeRe, card) || findClickByRegex(modeRe, document);
           if (!modeTarget) {
-            const modeDrop = findClickByRegex(/(?:text\s*to\s*video|frames?\s*to\s*video|ingredients?\s*to\s*video|create\s*image)/i);
+            const modeDrop = findClickByRegex(/(?:text\s*to\s*video|frames?\s*to\s*video|ingredients?\s*to\s*video|create\s*image|nano\s*banana|veo|imagen)/i, card);
             if (modeDrop) {
               clickEl(modeDrop);
               await sleep(350);
-              modeTarget = findClickByRegex(modeRe);
+              const wantVideo = cmd.mode !== 'text_to_image';
+              const mediaTab = findClickByRegex(wantVideo ? /^\s*(?:video|videos)\s*$/i : /^\s*(?:image|images)\s*$/i, document, 32);
+              if (mediaTab) { clickEl(mediaTab); await sleep(250); }
+              modeTarget = findClickByRegex(modeRe, document);
             }
           }
           if (modeTarget) {
@@ -1238,14 +1256,21 @@ pub fn build_flow_start_job_js(
 
         if (cmd.model || cmd.aspectRatio || cmd.outputs) {
           job.step = 'Applying Flow generation settings…';
-          const settingsBtn = queryAllDeep('button, [role="button"]').find((b) => {
+          const card = findComposerCard(composer);
+          const pillRe = /nano\s*banana|veo|imagen|settings|tune|aspect|outputs|16:9|9:16|\bx[1-4]\b/i;
+          const settingsBtn = queryAllDeep('button, [role="button"]', card).find((b) => {
             if (!isVis(b, 20, 20)) return false;
             const t = elText(b).toLowerCase();
-            return t.length <= 64 && /settings|tune|aspect|outputs|veo|imagen/i.test(t);
+            return t.length <= 64 && pillRe.test(t) && !/close|clear|dismiss|arrow_forward|send/i.test(t);
           });
           if (settingsBtn) {
             clickEl(settingsBtn);
             await sleep(350);
+            if (cmd.mode && cmd.mode !== 'auto') {
+              const wantVideo = cmd.mode !== 'text_to_image';
+              const tabBtn = findClickByRegex(wantVideo ? /\bvideo\b/i : /\bimage\b/i, document, 36);
+              if (tabBtn) { clickEl(tabBtn); await sleep(200); }
+            }
             if (cmd.aspectRatio) {
               const arEsc = cmd.aspectRatio.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
               const arBtn = findClickByRegex(new RegExp(arEsc, 'i'));
@@ -1259,7 +1284,7 @@ pub fn build_flow_start_job_js(
               else job.warnings.push(`Model "${cmd.model}" option not matched.`);
             }
             if (cmd.outputs) {
-              const oBtn = findClickByRegex(new RegExp(`\\b${cmd.outputs}\\b`));
+              const oBtn = findClickByRegex(new RegExp(`(?:\\bx${cmd.outputs}\\b|^${cmd.outputs}$)`, 'i'), document, 24);
               if (oBtn) { clickEl(oBtn); await sleep(200); }
             }
             document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -1272,7 +1297,9 @@ pub fn build_flow_start_job_js(
           job.step = `Attaching ${staged.length} reference image(s)…`;
           let fileInput = queryAllDeep('input[type="file"]').find((inp) => !inp.disabled);
           if (!fileInput) {
-            const addTrigger = findClickByRegex(/(?:add\s*frame|add\s*ingredient|upload|add\s*image|first\s*frame|add_photo_alternate|\+)/i, document, 48);
+            const card = findComposerCard(composer);
+            const addTrigger = findClickByRegex(/(?:add\s*frame|add\s*ingredient|upload|add\s*image|first\s*frame|add_photo_alternate|\+)/i, card, 48)
+              || findClickByRegex(/(?:add\s*frame|add\s*ingredient|upload|add\s*image|first\s*frame|add_photo_alternate|\+)/i, document, 48);
             if (addTrigger) {
               clickEl(addTrigger);
               await sleep(450);
@@ -1311,24 +1338,40 @@ pub fn build_flow_start_job_js(
           return;
         }
         setComposerText(activeComposer, cmd.prompt || '');
-        await sleep(300);
+        await sleep(350);
 
+        const composerCard = findComposerCard(activeComposer);
+        const EXCLUDE_SUBMIT_RE = /close|clear|dismiss|cancel|delete|remove|mute|unmute|audio|sound|volume|attach|upload|settings|tune|nano\s*banana|veo|imagen|\bx[1-4]\b|^[×✕x+]$/i;
+        const PREFER_SUBMIT_RE = /arrow_forward|send|generate|create|submit|forward/i;
         const findSubmitBtn = () => {
+          const compRect = activeComposer.getBoundingClientRect();
           const sels = Array.isArray(adapter.sendButtonSelectors) ? adapter.sendButtonSelectors : [];
           for (const s of sels) {
             if (!s) continue;
-            const b = queryAllDeep(s).find((el) => isVis(el, 22, 22) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
+            const b = queryAllDeep(s, composerCard).find((el) => {
+              if (!isVis(el, 22, 22) || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+              const t = elText(el);
+              return !EXCLUDE_SUBMIT_RE.test(t);
+            });
             if (b) return b;
           }
-          const compRect = activeComposer.getBoundingClientRect();
-          const formRoot = activeComposer.closest('form') || activeComposer.parentElement?.parentElement || document;
-          const btns = queryAllDeep('button, [role="button"]', formRoot).filter((b) => {
-            if (!isVis(b, 24, 24) || b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+          const btns = queryAllDeep('button, [role="button"]', composerCard).filter((b) => {
+            if (!isVis(b, 22, 22) || b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
             const r = b.getBoundingClientRect();
-            return Math.abs(r.top - compRect.top) < 220 && r.left >= compRect.left;
+            if (r.top < compRect.top + Math.min(24, compRect.height * 0.35)) return false;
+            const t = elText(b);
+            if (t && EXCLUDE_SUBMIT_RE.test(t)) return false;
+            return true;
           });
-          btns.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
-          return btns[0] || findClickByRegex(/(?:generate|create|send|submit|arrow_forward)/i, document, 48);
+          const preferred = btns.find((b) => b.getAttribute('type') === 'submit' || PREFER_SUBMIT_RE.test(elText(b)));
+          if (preferred) return preferred;
+          btns.sort((a, b) => {
+            const ra = a.getBoundingClientRect();
+            const rb = b.getBoundingClientRect();
+            if (Math.abs(rb.bottom - ra.bottom) > 12) return rb.bottom - ra.bottom;
+            return rb.right - ra.right;
+          });
+          return btns[0] || null;
         };
 
         let submitBtn = null;
@@ -1338,11 +1381,51 @@ pub fn build_flow_start_job_js(
           await sleep(250);
         }
         if (!submitBtn) {
+          const cardBtns = queryAllDeep('button, [role="button"]', composerCard)
+            .filter((b) => isVis(b, 14, 14))
+            .map((b) => elText(b).slice(0, 28) || `[${b.tagName}]`)
+            .slice(0, 8);
           job.state = 'error';
-          job.error = 'Google Flow Generate button remained disabled or was not found.';
+          job.error = `Google Flow submit button not found inside composer card (buttons=[${cardBtns.join(' | ')}])`;
           return;
         }
+
+        const preSubmitSeq = window.__maamFlowSubmitSeq || 0;
+        const prePromptLen = ((activeComposer.value !== undefined ? activeComposer.value : activeComposer.textContent) || '').trim().length;
+        const didSubmit = () => {
+          if ((window.__maamFlowSubmitSeq || 0) > preSubmitSeq) return true;
+          if (isGenerating()) return true;
+          const curLen = ((activeComposer.value !== undefined ? activeComposer.value : activeComposer.textContent) || '').trim().length;
+          if (prePromptLen > 12 && curLen < Math.max(1, Math.floor(prePromptLen / 2))) return true;
+          if (submitBtn.disabled || submitBtn.getAttribute('aria-disabled') === 'true') return true;
+          return false;
+        };
+
         clickEl(submitBtn);
+        await sleep(1200);
+        if (!didSubmit()) {
+          try {
+            activeComposer.focus();
+            for (const evType of ['keydown', 'keypress', 'keyup']) {
+              activeComposer.dispatchEvent(new KeyboardEvent(evType, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+            }
+          } catch (_) {}
+          await sleep(800);
+          if (!didSubmit()) {
+            const retryBtn = findSubmitBtn() || submitBtn;
+            clickEl(retryBtn);
+            await sleep(1500);
+          }
+        }
+        if (!didSubmit()) {
+          const cardBtns = queryAllDeep('button, [role="button"]', composerCard)
+            .filter((b) => isVis(b, 14, 14))
+            .map((b) => elText(b).slice(0, 28) || `[${b.tagName}]`)
+            .slice(0, 8);
+          job.state = 'error';
+          job.error = `Prompt filled in Flow composer, but submit did not trigger generation (url=${location.href}, cardButtons=[${cardBtns.join(' | ')}])`;
+          return;
+        }
         job.step = 'Generating media in Google Flow…';
 
         const targetOutputs = Math.max(1, Number(cmd.outputs || 1));
@@ -1409,6 +1492,10 @@ pub fn build_flow_start_job_js(
             if ((collected.size >= targetOutputs && !busy) || stableTicks >= 3) {
               break;
             }
+          } else if (tick >= 30 && !busy && (window.__maamFlowSubmitSeq || 0) === preSubmitSeq) {
+            job.state = 'error';
+            job.error = 'Flow render did not start after submit (no active job or POST request detected).';
+            return;
           } else if (tick > 20 && !busy) {
             job.step = 'Waiting for Flow render output…';
           }
@@ -1565,6 +1652,12 @@ mod tests {
     assert_eq!(parsed_plain.len(), 1);
     assert_eq!(parsed_plain[0].prompt, "A glowing cyberpunk alley in rain");
     assert!(!parsed_plain[0].return_to_sender);
+
+    let trailing = "Please follow up on the previous relay result from \"001\":\nNeon rain street in Jakarta @yinda";
+    assert_eq!(
+      strip_relay_headers_and_mentions(trailing),
+      "Neon rain street in Jakarta"
+    );
   }
 
   #[test]

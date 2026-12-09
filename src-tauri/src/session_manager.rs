@@ -1297,6 +1297,16 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
       if (typeof origFetch === 'function') {
         window.fetch = function(...args) {
           const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+          const reqMethod = String((args[1] && args[1].method) || (args[0] && args[0].method) || 'GET').toUpperCase();
+          if (isFlowInitHost && reqMethod === 'POST') {
+            try {
+              const pu = new URL(reqUrl || '', location.origin);
+              if ((pu.pathname.startsWith('/fx/api/') || pu.hostname.endsWith('googleapis.com')) && !pu.pathname.includes('/auth/')) {
+                window.__maamFlowSubmitSeq = (window.__maamFlowSubmitSeq || 0) + 1;
+                window.__maamFlowLastPostAt = Date.now();
+              }
+            } catch (_) {}
+          }
           const p = origFetch.apply(this, args);
           p.then((res) => {
             try {
