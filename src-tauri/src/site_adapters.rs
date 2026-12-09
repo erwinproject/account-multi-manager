@@ -184,6 +184,48 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
       async_agent: true,
     },
     SiteAdapterConfig {
+      id: "chatgpt".to_string(),
+      name: "ChatGPT · Web".to_string(),
+      host_patterns: svec(&["chatgpt.com", "*.chatgpt.com", "chat.openai.com"]),
+      composer_selectors: svec(&[
+        "#prompt-textarea",
+        "div[contenteditable=\"true\"][id=\"prompt-textarea\"]",
+        "textarea[data-id]",
+        "textarea",
+      ]),
+      send_button_selectors: svec(&[
+        "button[data-testid=\"send-button\"]",
+        "button[aria-label*=\"Send\" i]",
+        "button[type=\"submit\"]",
+      ]),
+      stop_button_selectors: svec(&[
+        "button[data-testid=\"stop-button\"]",
+        "button[aria-label*=\"Stop\" i]",
+      ]),
+      message_list_selectors: svec(&["main", "[role=\"main\"]"]),
+      assistant_message_selectors: svec(&[
+        "[data-message-author-role=\"assistant\"]",
+        "[data-testid*=\"conversation-turn\" i]",
+      ]),
+      new_chat_selectors: svec(&[
+        "a[data-testid=\"create-new-chat-button\"]",
+        "button[data-testid=\"create-new-chat-button\"]",
+        "a[href=\"/\"]",
+        "button[aria-label*=\"New chat\" i]",
+      ]),
+      new_chat_url: Some("https://chatgpt.com/".to_string()),
+      thread_url_patterns: svec(&["/c/"]),
+      transient_status_words: svec(&["Thinking", "Working", "Searching", "Reasoning", "正在思考"]),
+      chat_api_patterns: svec(&[
+        "/backend-api/f/conversation",
+        "/backend-api/conversation",
+        "/backend-api/",
+        "/api/auth/session",
+      ]),
+      prefer_enter_submit: false,
+      async_agent: false,
+    },
+    SiteAdapterConfig {
       id: "dot".to_string(),
       name: "ChatGPT · Dot".to_string(),
       host_patterns: svec(&["chatgpt.com", "*.chatgpt.com"]),
@@ -378,8 +420,24 @@ fn host_matches_pattern(host: &str, pattern: &str) -> bool {
   h == p
 }
 
-pub fn resolve_adapter_for_host(app_data_dir: &Path, host: &str) -> SiteAdapterConfig {
+pub fn resolve_adapter_for_provider_and_host(
+  app_data_dir: &Path,
+  provider_id: Option<&str>,
+  host: &str,
+) -> SiteAdapterConfig {
   let adapters = load_effective_adapters(app_data_dir);
+  if let Some(pid) = provider_id.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(matched) = adapters.iter().find(|adapter| {
+      adapter.id != "generic"
+        && adapter.id.eq_ignore_ascii_case(pid)
+        && adapter
+          .host_patterns
+          .iter()
+          .any(|pat| host_matches_pattern(host, pat))
+    }) {
+      return matched.clone();
+    }
+  }
   for adapter in &adapters {
     if adapter.id == "generic" {
       continue;
@@ -396,6 +454,10 @@ pub fn resolve_adapter_for_host(app_data_dir: &Path, host: &str) -> SiteAdapterC
     .into_iter()
     .find(|a| a.id == "generic")
     .unwrap_or_else(|| builtin_site_adapters().pop().expect("generic adapter"))
+}
+
+pub fn resolve_adapter_for_host(app_data_dir: &Path, host: &str) -> SiteAdapterConfig {
+  resolve_adapter_for_provider_and_host(app_data_dir, None, host)
 }
 
 pub fn get_adapters_snapshot(app_data_dir: &Path) -> SiteAdaptersSnapshot {
@@ -730,7 +792,8 @@ pub const NET_HOOK_INIT_JS: &str = r#"(() => {
 #[cfg(test)]
 mod tests {
   use super::{
-    get_adapters_snapshot, reset_overrides, resolve_adapter_for_host, validate_and_save_overrides,
+    get_adapters_snapshot, reset_overrides, resolve_adapter_for_host,
+    resolve_adapter_for_provider_and_host, validate_and_save_overrides,
   };
   use std::fs;
   use uuid::Uuid;
@@ -747,9 +810,19 @@ mod tests {
     assert_eq!(resolve_adapter_for_host(&dir, "muse.ai").id, "muse");
     assert_eq!(resolve_adapter_for_host(&dir, "sub.muse.ai").id, "muse");
     assert_eq!(resolve_adapter_for_host(&dir, "app.hark.com").id, "hark");
+    assert_eq!(resolve_adapter_for_host(&dir, "chatgpt.com").id, "chatgpt");
     assert_eq!(resolve_adapter_for_host(&dir, "flow.google.com").id, "flow");
     assert_eq!(resolve_adapter_for_host(&dir, "labs.google").id, "flow");
     assert_eq!(resolve_adapter_for_host(&dir, "unknown.example.org").id, "generic");
+
+    let chatgpt_adapter = resolve_adapter_for_provider_and_host(&dir, Some("chatgpt"), "chatgpt.com");
+    assert_eq!(chatgpt_adapter.id, "chatgpt");
+    assert_eq!(chatgpt_adapter.new_chat_url.as_deref(), Some("https://chatgpt.com/"));
+
+    let dot_adapter = resolve_adapter_for_provider_and_host(&dir, Some("dot"), "chatgpt.com");
+    assert_eq!(dot_adapter.id, "dot");
+    assert_eq!(dot_adapter.new_chat_url.as_deref(), Some("https://chatgpt.com/dots"));
+
     let _ = fs::remove_dir_all(&dir);
   }
 

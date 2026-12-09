@@ -98,6 +98,67 @@ type AccountProxyHealthResult = {
 const proxyHealthMap = new Map<string, AccountProxyHealthResult>();
 let proxyHealthInFlight = false;
 
+type AccountNetworkInfo = {
+  providerId: ProviderId;
+  uuid: string;
+  ok: boolean;
+  ip: string | null;
+  region: string | null;
+  provider: string | null;
+  error: string | null;
+};
+
+type AccountNetworkCacheEntry = {
+  loading: boolean;
+  fetchedAt: number;
+  proxySig: string;
+  data: AccountNetworkInfo | null;
+};
+
+const accountNetworkMap = new Map<string, AccountNetworkCacheEntry>();
+
+function accountProxySignature(acc: AccountRecord): string {
+  return `${acc.proxyPoolId ?? ""}|${acc.proxyPoolNodeId ?? ""}|${acc.proxyUrl ?? ""}|${acc.proxyViaRelay ? 1 : 0}`;
+}
+
+async function fetchAccountNetworkInfo(acc: AccountRecord, sig: string): Promise<void> {
+  const key = proxyHealthKey(acc.providerId, acc.uuid);
+  try {
+    const data = await invoke<AccountNetworkInfo>("get_account_network_info", {
+      providerId: acc.providerId,
+      uuid: acc.uuid,
+    });
+    const current = accountNetworkMap.get(key);
+    if (current && current.proxySig !== sig) return;
+    accountNetworkMap.set(key, {
+      loading: false,
+      fetchedAt: Date.now(),
+      proxySig: sig,
+      data,
+    });
+  } catch (err) {
+    const current = accountNetworkMap.get(key);
+    if (current && current.proxySig !== sig) return;
+    accountNetworkMap.set(key, {
+      loading: false,
+      fetchedAt: Date.now(),
+      proxySig: sig,
+      data: {
+        providerId: acc.providerId,
+        uuid: acc.uuid,
+        ok: false,
+        ip: null,
+        region: null,
+        provider: null,
+        error: String(err),
+      },
+    });
+  }
+  if (canShowDesktopDrawer()) {
+    rerenderPreservingScroll();
+  }
+}
+
 function proxyHealthKey(providerId: ProviderId, uuid: string): string {
   return `${providerId}:${uuid}`;
 }
@@ -594,6 +655,7 @@ const PROVIDER_LOGOS: Record<string, ProviderLogoSpec> = {
   cue: { src: "/logos/cue.png", fullBleed: true },
   xiaodou: { src: "/logos/xiaodou.png", fullBleed: true },
   dot: { src: "/logos/dot.png", fullBleed: false },
+  chatgpt: { src: "/logos/chatgpt.svg", fullBleed: false, monoDark: true },
   flow: { src: "/logos/flow.png", fullBleed: true },
 };
 
@@ -1972,8 +2034,10 @@ function renderGroupAvatarGrid(
                 ? "xiaodou"
                 : pid === "dot"
                   ? "dot"
-                  : pid === "flow"
-                    ? "flow"
+                  : pid === "chatgpt"
+                    ? "chatgpt"
+                    : pid === "flow"
+                      ? "flow"
                     : pid === "api" || pid === "cli"
                   ? "ext"
                   : "default";
@@ -2976,6 +3040,30 @@ function renderDesktopDetailDrawer(
         ? t("池 · {0} · {1} (固定)", poolSummary.poolName, poolSummary.pinnedNodeName)
         : t("池 · {0} (自动)", poolSummary.poolName)
     : acc.proxyUrl || t("直连网络");
+  const netKey = proxyHealthKey(acc.providerId, acc.uuid);
+  const netSig = accountProxySignature(acc);
+  let netEntry = accountNetworkMap.get(netKey);
+  if (!netEntry || (!netEntry.loading && (netEntry.proxySig !== netSig || Date.now() - netEntry.fetchedAt > 60_000))) {
+    const prevData = netEntry?.proxySig === netSig ? netEntry.data : null;
+    netEntry = {
+      loading: true,
+      fetchedAt: Date.now(),
+      proxySig: netSig,
+      data: prevData,
+    };
+    accountNetworkMap.set(netKey, netEntry);
+    void fetchAccountNetworkInfo(acc, netSig);
+  }
+  const netData = netEntry.data;
+  const netLoading = netEntry.loading;
+  const netIpText = netData?.ip
+    ? netData.ip
+    : netLoading
+      ? t("检测中…")
+      : t("检测失败");
+  const netIpWarn = !netData?.ip && !netLoading;
+  const netRegionText = netData?.region || (netLoading && !netData ? t("检测中…") : "-");
+  const netProviderText = netData?.provider || (netLoading && !netData ? t("检测中…") : "-");
   const pinId = `acc:${acc.providerId}:${acc.uuid}`;
   const lightweight = usesNativeDirectStage(acc);
   const presence = resolveAccountPresence(state, acc);
@@ -3007,9 +3095,15 @@ function renderDesktopDetailDrawer(
               : ""
         }
 
-        <div class="wx-drawer-section-title">${tHtml("网络与环境隔离")}</div>
+        <div class="wx-drawer-section-head">
+          <div class="wx-drawer-section-title">${tHtml("网络与环境隔离")}</div>
+          <button class="wx-drawer-inline-refresh" data-refresh-network-info="1" data-provider-id="${escapeHtml(acc.providerId)}" data-network-uuid="${escapeHtml(acc.uuid)}" type="button" title="${tHtml("刷新网络信息")}" ${netLoading ? "disabled" : ""}>${netLoading ? tHtml("检测中…") : tHtml("刷新")}</button>
+        </div>
         <div class="wx-drawer-card">
           <div class="wx-drawer-kv"><span>${tHtml("代理路由")}</span><strong title="${escapeHtml(drawerProxyText)}">${escapeHtml(drawerProxyText)}</strong></div>
+          <div class="wx-drawer-kv"><span>${tHtml("当前 IP")}</span><strong class="${netIpWarn ? "text-warn" : ""}" title="${escapeHtml(netData?.error || netIpText)}">${escapeHtml(netIpText)}</strong></div>
+          <div class="wx-drawer-kv"><span>${tHtml("IP 地区")}</span><strong title="${escapeHtml(netRegionText)}">${escapeHtml(netRegionText)}</strong></div>
+          <div class="wx-drawer-kv"><span>${tHtml("网络运营商")}</span><strong title="${escapeHtml(netProviderText)}">${escapeHtml(netProviderText)}</strong></div>
           <div class="wx-drawer-kv"><span>${tHtml("伪装时区")}</span><strong title="${escapeHtml(acc.timezone || t("跟随系统"))}">${escapeHtml(acc.timezone || t("跟随系统"))}</strong></div>
         </div>
 
@@ -4422,7 +4516,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                   .map((acc) => {
                     const key = `${acc.providerId}:${acc.uuid}`;
                     const checked = selectedKeySet.has(key.toLowerCase());
-                    const providerLabel = acc.providerId === "muse" ? "Muse" : acc.providerId === "hark" ? "Hark" : acc.providerId === "cue" ? "Cue" : acc.providerId === "xiaodou" ? "Xiaodou" : acc.providerId === "dot" ? "Dot" : acc.providerId === "flow" ? "Flow" : acc.providerId;
+                    const providerLabel = acc.providerId === "muse" ? "Muse" : acc.providerId === "hark" ? "Hark" : acc.providerId === "cue" ? "Cue" : acc.providerId === "xiaodou" ? "Xiaodou" : acc.providerId === "dot" ? "Dot" : acc.providerId === "chatgpt" ? "ChatGPT" : acc.providerId === "flow" ? "Flow" : acc.providerId;
                     const authLabel = acc.authState === "authenticated" ? t("已登录") : t("未登录");
                     return `
                       <label class="sync-account-pick-item">
@@ -8024,6 +8118,7 @@ function memberProviderTag(providerId: string): string {
   if (providerId === "cue") return "Cue";
   if (providerId === "xiaodou") return "Xiaodou";
   if (providerId === "dot") return "Dot";
+  if (providerId === "chatgpt") return "ChatGPT";
   if (providerId === "flow") return "Flow";
   if (providerId === "api") return "API";
   if (providerId === "cli") return "CLI";
@@ -12847,6 +12942,28 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       } finally {
         copyingCookies.delete(copyKey);
       }
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-refresh-network-info]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const uuid = btn.dataset.networkUuid;
+      if (!uuid || !snapshot) return;
+      const targetPid = resolveElementProviderId(btn, provider.id);
+      const acc = findAccountRecord(snapshot, { providerId: targetPid, uuid });
+      if (!acc) return;
+      const key = proxyHealthKey(acc.providerId, acc.uuid);
+      const sig = accountProxySignature(acc);
+      const prev = accountNetworkMap.get(key);
+      accountNetworkMap.set(key, {
+        loading: true,
+        fetchedAt: Date.now(),
+        proxySig: sig,
+        data: prev?.proxySig === sig ? prev.data : null,
+      });
+      rerenderPreservingScroll();
+      await fetchAccountNetworkInfo(acc, sig);
     });
   });
 

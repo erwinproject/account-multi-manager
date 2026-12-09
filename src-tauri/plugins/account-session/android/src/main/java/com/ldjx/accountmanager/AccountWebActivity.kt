@@ -197,7 +197,8 @@ class AccountWebActivity : AppCompatActivity() {
                 window.__maamNetHooked = true;
                 const initHost = (location.hostname || '').toLowerCase();
                 const isFlowInitHost = initHost === 'flow.google.com' || initHost.endsWith('.flow.google.com') || initHost === 'labs.google' || initHost.endsWith('.labs.google') || initHost === 'labs.google.com' || initHost.endsWith('.labs.google.com');
-                const isPrimaryHost = initHost === 'muse.ai' || initHost.endsWith('.muse.ai') || initHost === 'app.hark.com' || initHost.endsWith('.hark.com') || initHost === 'cue.im' || initHost.endsWith('.cue.im') || initHost === 'manus.im' || initHost.endsWith('.manus.im') || initHost === 'doubao.com' || initHost.endsWith('.doubao.com') || isFlowInitHost;
+                const isChatGptInitHost = initHost === 'chatgpt.com' || initHost.endsWith('.chatgpt.com') || initHost === 'chat.openai.com';
+                const isPrimaryHost = initHost === 'muse.ai' || initHost.endsWith('.muse.ai') || initHost === 'app.hark.com' || initHost.endsWith('.hark.com') || initHost === 'cue.im' || initHost.endsWith('.cue.im') || initHost === 'manus.im' || initHost.endsWith('.manus.im') || initHost === 'doubao.com' || initHost.endsWith('.doubao.com') || isFlowInitHost || isChatGptInitHost;
                 const setQuota = (text, pct) => {
                   if (!text) return;
                   const cleanPct = typeof pct === 'number' && Number.isFinite(pct)
@@ -683,21 +684,25 @@ class AccountWebActivity : AppCompatActivity() {
                   host === 'flow.google.com' || host.endsWith('.flow.google.com') ||
                   host === 'labs.google' || host.endsWith('.labs.google') ||
                   host === 'labs.google.com' || host.endsWith('.labs.google.com');
+                const isChatGptHost =
+                  host === 'chatgpt.com' || host.endsWith('.chatgpt.com') ||
+                  host === 'chat.openai.com';
                 const isPrimary = isCustom
                   ? (matchesDomain(host, customHost) || matchesDomain(host, customBase))
-                  : (host === 'muse.ai' || host.endsWith('.muse.ai') || host === 'app.hark.com' || host.endsWith('.hark.com') || host === 'cue.im' || host.endsWith('.cue.im') || host === 'manus.im' || host.endsWith('.manus.im') || host === 'doubao.com' || host.endsWith('.doubao.com') || isFlowHost);
+                  : (host === 'muse.ai' || host.endsWith('.muse.ai') || host === 'app.hark.com' || host.endsWith('.hark.com') || host === 'cue.im' || host.endsWith('.cue.im') || host === 'manus.im' || host.endsWith('.manus.im') || host === 'doubao.com' || host.endsWith('.doubao.com') || isFlowHost || isChatGptHost);
                 const isExternalLoginHost =
                   host === 'meta.com' || host.endsWith('.meta.com') ||
                   host === 'facebook.com' || host.endsWith('.facebook.com') ||
                   host === 'appleid.apple.com' ||
                   host === 'accounts.google.com' || host.endsWith('.accounts.google.com') ||
+                  matchesDomain(host, 'auth.openai.com') ||
+                  matchesDomain(host, 'auth0.openai.com') ||
+                  matchesDomain(host, 'login.microsoftonline.com') ||
+                  matchesDomain(host, 'login.live.com') ||
+                  matchesDomain(host, 'account.live.com') ||
                   (isCustom && (
-                    matchesDomain(host, 'auth.openai.com') ||
-                    matchesDomain(host, 'auth0.openai.com') ||
                     matchesDomain(host, 'accounts.anthropic.com') ||
-                    matchesDomain(host, 'accounts.x.ai') ||
-                    matchesDomain(host, 'login.microsoftonline.com') ||
-                    matchesDomain(host, 'login.live.com')
+                    matchesDomain(host, 'accounts.x.ai')
                   ));
                 const makeLoggedOut = () => {
                   window.__maamQuota = null;
@@ -731,7 +736,7 @@ class AccountWebActivity : AppCompatActivity() {
                   return r.width > 120 && r.height > 20;
                 });
                 if (isExternalLoginHost) {
-                  if (/^\/(login|signin|signup|auth|v3\/signin|servicelogin|interactive|o\/oauth2)\b/i.test(path) || hasVisibleLoginInput()) {
+                  if (/^\/(login|log-in|signin|sign-in|signup|sign-up|auth|authorize|email-verification|u\/login|v3\/signin|servicelogin|interactive|o\/oauth2)\b/i.test(path) || hasVisibleLoginInput()) {
                     return makeLoggedOut();
                   }
                   return makeLoading();
@@ -850,6 +855,63 @@ class AccountWebActivity : AppCompatActivity() {
                     return makeLoading();
                   }
                   return JSON.stringify({ auth: true, loggedOut: false, typed: dbState.name || typed, email: '', avatar: dbState.avatar || '', quotaText: '', quotaPct: null, quotaDetail: '' });
+                }
+                if (isChatGptHost) {
+                  if (/^\/(auth|login|signin|signup)(?:\/|$)/i.test(path)) {
+                    return makeLoggedOut();
+                  }
+                  const cgState = window.__maamChatGptAuth || (window.__maamChatGptAuth = { status: 'unknown', checkedAt: 0, inflight: false, email: '' });
+                  const nowTs = Date.now();
+                  if (!cgState.inflight && (!cgState.checkedAt || nowTs - cgState.checkedAt > 12000)) {
+                    cgState.inflight = true;
+                    const fetchFn = window.__maamOrigFetch || window.fetch;
+                    (async () => {
+                      try {
+                        const r = await fetchFn.call(window, '/api/auth/session', { credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' } });
+                        if (r && r.status === 401) {
+                          cgState.status = 'invalid';
+                          return;
+                        }
+                        if (r && r.status === 403) {
+                          const ct403 = ((r.headers && r.headers.get('content-type')) || '').toLowerCase();
+                          if (ct403.includes('json')) {
+                            cgState.status = 'invalid';
+                          }
+                          return;
+                        }
+                        if (r && r.ok) {
+                          const ct = ((r.headers && r.headers.get('content-type')) || '').toLowerCase();
+                          if (ct.includes('json')) {
+                            const j = await r.json().catch(() => null);
+                            if (j && typeof j === 'object' && !Array.isArray(j)) {
+                              const tok = typeof j.accessToken === 'string' ? j.accessToken.trim() : '';
+                              const u = j.user && typeof j.user === 'object' ? j.user : null;
+                              if (tok || (u && (u.email || u.id))) {
+                                cgState.status = 'ok';
+                                if (u && typeof u.email === 'string' && u.email.includes('@')) {
+                                  cgState.email = u.email.trim().toLowerCase();
+                                  window.__maamApiEmail = cgState.email;
+                                }
+                                return;
+                              }
+                              cgState.status = 'invalid';
+                              return;
+                            }
+                          }
+                        }
+                      } catch (_) {
+                      } finally {
+                        cgState.checkedAt = Date.now();
+                        cgState.inflight = false;
+                      }
+                    })();
+                  }
+                  if (cgState.status === 'invalid') {
+                    return makeLoggedOut();
+                  }
+                  if (cgState.status !== 'ok') {
+                    return makeLoading();
+                  }
                 }
                 if (isFlowHost) {
                   const flState = window.__maamFlowAuth || (window.__maamFlowAuth = { status: 'unknown', checkedAt: 0, inflight: false, email: '' });
@@ -1055,10 +1117,10 @@ class AccountWebActivity : AppCompatActivity() {
                 if ((host === 'app.hark.com' || host.endsWith('.hark.com')) && typeof window.__maamRefreshHarkQuota === 'function') {
                   window.__maamRefreshHarkQuota(false);
                 }
-                let qText = (isCustom || isFlowHost) ? '' : 'Syncing quota…';
+                let qText = (isCustom || isFlowHost || isChatGptHost) ? '' : 'Syncing quota…';
                 let qPct = -1;
                 let qDetailStr = '';
-                let dObj = (isCustom || isFlowHost) ? null : (window.__maamQuotaDetail || null);
+                let dObj = (isCustom || isFlowHost || isChatGptHost) ? null : (window.__maamQuotaDetail || null);
                 if (!isCustom && !dObj) {
                   try {
                     const cached = localStorage.getItem('__maam_cached_quota_detail_v2__');
@@ -2319,6 +2381,7 @@ class AccountWebActivity : AppCompatActivity() {
         if (AccountSessionCoordinator.isGoogleOAuthHost(uri)
             && !spec.allowedHosts.any { it == "*" }
             && spec.providerId != "flow"
+            && spec.providerId != "chatgpt"
         ) {
             if (isPopup) destroyPopupWebView()
             AccountSessionCoordinator.emitExternalAuthUnavailable(

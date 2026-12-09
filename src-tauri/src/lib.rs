@@ -949,6 +949,19 @@ async fn check_accounts_proxy_health(
 }
 
 #[tauri::command]
+async fn get_account_network_info(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  provider_id: String,
+  uuid: String,
+) -> Result<session_manager::AccountNetworkInfo, String> {
+  if webview.label() != "manager" {
+    return Err("Only the account manager view can inspect account network info".to_string());
+  }
+  mgr.get_account_network_info(&provider_id, &uuid).await
+}
+
+#[tauri::command]
 async fn reload_account(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -1957,6 +1970,7 @@ pub fn run() {
       delete_proxy_pool,
       test_proxy_pool,
       check_accounts_proxy_health,
+      get_account_network_info,
       copy_account_cookie,
       import_account_cookies,
       start_cue_browser_login,

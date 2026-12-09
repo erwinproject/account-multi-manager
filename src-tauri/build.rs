@@ -7,6 +7,7 @@ const APP_COMMANDS: &[&str] = &[
   "update_relay_proxy_settings",
   "fetch_subscription_nodes",
   "check_accounts_proxy_health",
+  "get_account_network_info",
   "save_proxy_pool",
   "delete_proxy_pool",
   "test_proxy_pool",

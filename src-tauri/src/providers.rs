@@ -27,6 +27,10 @@ impl ProviderId {
     Self("dot".to_string())
   }
 
+  pub fn chatgpt() -> Self {
+    Self("chatgpt".to_string())
+  }
+
   pub fn flow() -> Self {
     Self("flow".to_string())
   }
@@ -63,6 +67,10 @@ impl ProviderId {
     self.0 == "dot"
   }
 
+  pub fn is_chatgpt(&self) -> bool {
+    self.0 == "chatgpt"
+  }
+
   pub fn is_flow(&self) -> bool {
     self.0 == "flow"
   }
@@ -81,7 +89,13 @@ impl ProviderId {
   }
 
   pub fn is_builtin(&self) -> bool {
-    self.is_muse() || self.is_hark() || self.is_cue() || self.is_xiaodou() || self.is_dot() || self.is_flow()
+    self.is_muse()
+      || self.is_hark()
+      || self.is_cue()
+      || self.is_xiaodou()
+      || self.is_dot()
+      || self.is_chatgpt()
+      || self.is_flow()
   }
 
   pub fn is_custom(&self) -> bool {
@@ -95,6 +109,7 @@ impl ProviderId {
       || clean == "cue"
       || clean == "xiaodou"
       || clean == "dot"
+      || clean == "chatgpt"
       || clean == "flow"
       || clean == "api"
       || clean == "cli"
@@ -305,6 +320,50 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
     },
     ProviderSpec {
       info: ProviderInfo {
+        id: ProviderId::chatgpt(),
+        name: "ChatGPT · Web".to_string(),
+        short_name: "ChatGPT".to_string(),
+        enabled: true,
+        status_text: "Enabled".to_string(),
+        entry_url: "https://chatgpt.com/".to_string(),
+        homepage_url: "https://chatgpt.com/".to_string(),
+        callback_origins: vec![
+          "https://chatgpt.com".to_string(),
+          "https://chat.openai.com".to_string(),
+        ],
+        verified_methods: vec![
+          "email".to_string(),
+          "google".to_string(),
+          "apple".to_string(),
+          "cookie".to_string(),
+        ],
+        is_custom: false,
+      },
+      allowed_hosts: vec![
+        "chatgpt.com".to_string(),
+        "chat.openai.com".to_string(),
+        "openai.com".to_string(),
+        "auth.openai.com".to_string(),
+        "auth0.openai.com".to_string(),
+        "oaistatic.com".to_string(),
+        "oaiusercontent.com".to_string(),
+        "cdn.oaistatic.com".to_string(),
+        "accounts.google.com".to_string(),
+        "accounts.youtube.com".to_string(),
+        "google.com".to_string(),
+        "gstatic.com".to_string(),
+        "googleusercontent.com".to_string(),
+        "appleid.apple.com".to_string(),
+        "idmsa.apple.com".to_string(),
+        "login.microsoftonline.com".to_string(),
+        "login.live.com".to_string(),
+        "account.live.com".to_string(),
+        "msauth.net".to_string(),
+        "msftauth.net".to_string(),
+      ],
+    },
+    ProviderSpec {
+      info: ProviderInfo {
         id: ProviderId::flow(),
         name: "Flow · Google".to_string(),
         short_name: "Flow".to_string(),
@@ -476,7 +535,7 @@ pub fn classify_top_level_url(spec: &ProviderSpec, url: &Url, allow_blank: bool)
   let Some(host) = url.host_str() else {
     return NavigationDecision::Deny;
   };
-  if host_matches(host, "accounts.google.com") && !spec.info.id.is_flow() {
+  if host_matches(host, "accounts.google.com") && !spec.info.id.is_flow() && !spec.info.id.is_chatgpt() {
     return NavigationDecision::ExternalGoogleOAuth;
   }
   if spec
@@ -536,6 +595,45 @@ mod tests {
     assert_eq!(classify_top_level_url(&spec, &accounts_url, false), NavigationDecision::AllowHttps);
     assert_eq!(
       classify_top_level_url(&muse, &accounts_url, false),
+      NavigationDecision::ExternalGoogleOAuth
+    );
+  }
+
+  #[test]
+  fn chatgpt_provider_id_parses_as_builtin() {
+    let parsed = ProviderId::parse("chatgpt").expect("chatgpt provider id should parse");
+    assert_eq!(parsed, ProviderId::chatgpt());
+    assert!(parsed.is_chatgpt());
+    assert!(parsed.is_builtin());
+  }
+
+  #[test]
+  fn resolve_chatgpt_provider_uses_chatgpt_entry_url() {
+    let spec = resolve_provider(&ProviderId::chatgpt()).expect("chatgpt provider spec should resolve");
+    assert_eq!(spec.info.entry_url, "https://chatgpt.com/");
+    assert_eq!(spec.info.short_name, "ChatGPT");
+    assert!(!spec.info.is_custom);
+  }
+
+  #[test]
+  fn chatgpt_navigation_allows_chatgpt_openai_and_oauth_hosts() {
+    let spec = resolve_provider(&ProviderId::chatgpt()).expect("chatgpt provider spec should resolve");
+    let muse = resolve_provider(&ProviderId::muse()).expect("muse provider spec should resolve");
+    let chatgpt_url = Url::parse("https://chatgpt.com/").unwrap();
+    let openai_auth = Url::parse("https://auth.openai.com/log-in").unwrap();
+    let google_oauth = Url::parse("https://accounts.google.com/o/oauth2/v2/auth").unwrap();
+    let ms_oauth = Url::parse("https://login.microsoftonline.com/common/oauth2/v2.0/authorize").unwrap();
+    let apple_oauth = Url::parse("https://appleid.apple.com/auth/authorize").unwrap();
+    let denied = Url::parse("https://example.org/").unwrap();
+
+    assert_eq!(classify_top_level_url(&spec, &chatgpt_url, false), NavigationDecision::AllowHttps);
+    assert_eq!(classify_top_level_url(&spec, &openai_auth, false), NavigationDecision::AllowHttps);
+    assert_eq!(classify_top_level_url(&spec, &google_oauth, false), NavigationDecision::AllowHttps);
+    assert_eq!(classify_top_level_url(&spec, &ms_oauth, false), NavigationDecision::AllowHttps);
+    assert_eq!(classify_top_level_url(&spec, &apple_oauth, false), NavigationDecision::AllowHttps);
+    assert_eq!(classify_top_level_url(&spec, &denied, false), NavigationDecision::Deny);
+    assert_eq!(
+      classify_top_level_url(&muse, &google_oauth, false),
       NavigationDecision::ExternalGoogleOAuth
     );
   }

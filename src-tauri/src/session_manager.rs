@@ -354,7 +354,8 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
     if (window !== window.top) return;
     const initHost = (location.hostname || '').toLowerCase();
     const isFlowInitHost = initHost === 'flow.google.com' || initHost.endsWith('.flow.google.com') || initHost === 'labs.google' || initHost.endsWith('.labs.google') || initHost === 'labs.google.com' || initHost.endsWith('.labs.google.com');
-    const isPrimaryHost = initHost === 'muse.ai' || initHost.endsWith('.muse.ai') || initHost === 'app.hark.com' || initHost.endsWith('.hark.com') || initHost === 'cue.im' || initHost.endsWith('.cue.im') || initHost === 'manus.im' || initHost.endsWith('.manus.im') || initHost === 'doubao.com' || initHost.endsWith('.doubao.com') || isFlowInitHost;
+    const isChatGptInitHost = initHost === 'chatgpt.com' || initHost.endsWith('.chatgpt.com') || initHost === 'chat.openai.com';
+    const isPrimaryHost = initHost === 'muse.ai' || initHost.endsWith('.muse.ai') || initHost === 'app.hark.com' || initHost.endsWith('.hark.com') || initHost === 'cue.im' || initHost.endsWith('.cue.im') || initHost === 'manus.im' || initHost.endsWith('.manus.im') || initHost === 'doubao.com' || initHost.endsWith('.doubao.com') || isFlowInitHost || isChatGptInitHost;
     const origFetch = window.fetch;
     const authCheck = window.__maamAuthCheck || {
       status: 'unknown',
@@ -415,8 +416,8 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
     };
     const BAD_EMAIL_RE = /^(?:support|privacy|help|legal|press|noreply|no-reply|info|security|contact|abuse|feedback|sales|terms|hello|team|admin|postmaster|notifications)@/i;
     const EMAIL_STRICT_RE = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
-    const PROVIDER_EMAIL_RE = /@(?:[a-z0-9-]+\.)?(?:muse\.ai|hark\.com|meta\.com|facebook\.com)$/i;
-    const BAD_NAME_RE = /^(?:Meta|Muse|Hark|Button|Settings|Profile|Account|User|Avatar|Loading|Unknown|Hatch|Home|Chat|New Chat|Log in|Sign up|待登录账号|已登录账号|通用|设置)$/i;
+    const PROVIDER_EMAIL_RE = /@(?:[a-z0-9-]+\.)?(?:muse\.ai|hark\.com|meta\.com|facebook\.com|openai\.com)$/i;
+    const BAD_NAME_RE = /^(?:Meta|Muse|Hark|ChatGPT|Button|Settings|Profile|Account|User|Avatar|Loading|Unknown|Hatch|Home|Chat|New Chat|Log in|Sign up|待登录账号|已登录账号|通用|设置)$/i;
     const isGoodEmail = (s) => {
       if (typeof s !== 'string') return false;
       const clean = s.trim().toLowerCase();
@@ -837,33 +838,49 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
             return;
           }
           authCheck.checkedAt = Date.now();
-        } else if (curHost === 'chatgpt.com' || curHost.endsWith('.chatgpt.com')) {
-          const r = await fetchFn.call(window, 'https://chatgpt.com/api/auth/session', {
+        } else if (curHost === 'chatgpt.com' || curHost.endsWith('.chatgpt.com') || curHost === 'chat.openai.com') {
+          const r = await fetchFn.call(window, '/api/auth/session', {
             credentials: 'include',
             cache: 'no-store',
             headers: { Accept: 'application/json' }
           });
-          if (r && (r.status === 401 || r.status === 403)) {
-            markAuthInvalid('dot_' + r.status);
+          if (r && r.status === 401) {
+            markAuthInvalid('chatgpt_401');
+            return;
+          }
+          if (r && r.status === 403) {
+            const ct403 = ((r.headers && r.headers.get('content-type')) || '').toLowerCase();
+            if (ct403.includes('json')) {
+              markAuthInvalid('chatgpt_403');
+              return;
+            }
+            authCheck.checkedAt = Date.now();
             return;
           }
           if (r && r.ok) {
-            const j = await r.json().catch(() => null);
-            const tok = j && typeof j.accessToken === 'string' ? j.accessToken.trim() : '';
-            if (tok) {
-              const u = j.user || {};
-              if (typeof u.email === 'string' && u.email.includes('@')) {
-                window.__maamApiEmail = u.email.trim().toLowerCase();
+            const ct = ((r.headers && r.headers.get('content-type')) || '').toLowerCase();
+            if (ct.includes('json')) {
+              const j = await r.json().catch(() => null);
+              if (j && typeof j === 'object' && !Array.isArray(j)) {
+                const tok = typeof j.accessToken === 'string' ? j.accessToken.trim() : '';
+                const u = j.user && typeof j.user === 'object' ? j.user : null;
+                if (tok || (u && (u.email || u.id))) {
+                  if (u) {
+                    if (typeof u.email === 'string' && u.email.includes('@')) {
+                      window.__maamApiEmail = u.email.trim().toLowerCase();
+                    }
+                    const nm = String(u.name || '').trim();
+                    if (nm) window.__maamApiName = nm;
+                    const av = String(u.image || u.picture || '').trim();
+                    if (av) window.__maamApiAvatar = av;
+                  }
+                  markAuthOk();
+                  return;
+                }
+                markAuthInvalid('chatgpt_unauth');
+                return;
               }
-              const nm = String(u.name || '').trim();
-              if (nm) window.__maamApiName = nm;
-              const av = String(u.image || u.picture || '').trim();
-              if (av) window.__maamApiAvatar = av;
-              markAuthOk();
-              return;
             }
-            markAuthInvalid('dot_unauth');
-            return;
           }
           authCheck.checkedAt = Date.now();
         } else if (
@@ -1047,7 +1064,9 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
         if (
           curHost === 'flow.google.com' || curHost.endsWith('.flow.google.com') ||
           curHost === 'labs.google' || curHost.endsWith('.labs.google') ||
-          curHost === 'labs.google.com' || curHost.endsWith('.labs.google.com')
+          curHost === 'labs.google.com' || curHost.endsWith('.labs.google.com') ||
+          curHost === 'chatgpt.com' || curHost.endsWith('.chatgpt.com') ||
+          curHost === 'chat.openai.com'
         ) {
           if (typeof window.__maamVerifySession === 'function') {
             await window.__maamVerifySession(false);
@@ -1314,7 +1333,10 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
               try {
                 const parsedUrl = new URL(reqUrl || '', location.origin);
                 if (
-                  (parsedUrl.origin === location.origin && (parsedUrl.pathname.startsWith('/api/') || (isFlowInitHost && parsedUrl.pathname.startsWith('/fx/api/')))) ||
+                  (parsedUrl.origin === location.origin &&
+                    (parsedUrl.pathname.startsWith('/api/') ||
+                      (isFlowInitHost && parsedUrl.pathname.startsWith('/fx/api/')) ||
+                      (isChatGptInitHost && parsedUrl.pathname.startsWith('/backend-api/')))) ||
                   (parsedUrl.hostname === 'api.manus.im' && parsedUrl.pathname.startsWith('/'))
                 ) {
                   reqPath = parsedUrl.pathname;
@@ -1330,7 +1352,7 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
                 !reqPath.startsWith('/api/marketing/')
               ) {
                 if (res.status === 401) {
-                  if ((initHost.endsWith('muse.ai') && reqPath !== '/api/auth/check' && reqPath !== '/api/client-version') || isFlowInitHost) {
+                  if ((initHost.endsWith('muse.ai') && reqPath !== '/api/auth/check' && reqPath !== '/api/client-version') || isFlowInitHost || isChatGptInitHost) {
                     if (typeof window.__maamVerifySession === 'function') {
                       window.__maamVerifySession(true);
                     }
@@ -1347,6 +1369,27 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
                       }
                     }).catch(() => {});
                   }
+                } else if (res.ok && isChatGptInitHost && reqPath === '/api/auth/session' && ct.includes('json')) {
+                  res.clone().json().then((j) => {
+                    if (j && typeof j === 'object' && !Array.isArray(j)) {
+                      const tok = typeof j.accessToken === 'string' ? j.accessToken.trim() : '';
+                      const u = j.user && typeof j.user === 'object' ? j.user : null;
+                      if (tok || (u && (u.email || u.id))) {
+                        if (u) {
+                          if (typeof u.email === 'string' && u.email.includes('@')) {
+                            window.__maamApiEmail = u.email.trim().toLowerCase();
+                          }
+                          const nm = String(u.name || '').trim();
+                          if (nm) window.__maamApiName = nm;
+                          const av = String(u.image || u.picture || '').trim();
+                          if (av) window.__maamApiAvatar = av;
+                        }
+                        markAuthOk();
+                      } else {
+                        markAuthInvalid('chatgpt_unauth');
+                      }
+                    }
+                  }).catch(() => {});
                 } else if (
                   res.ok &&
                   (reqPath === '/api/client-version' ||
@@ -1701,19 +1744,28 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
       host === 'flow.google.com' || host.endsWith('.flow.google.com') ||
       host === 'labs.google' || host.endsWith('.labs.google') ||
       host === 'labs.google.com' || host.endsWith('.labs.google.com');
+    const isChatGptHost =
+      host === 'chatgpt.com' || host.endsWith('.chatgpt.com') ||
+      host === 'chat.openai.com';
     const isPrimary =
       host === 'muse.ai' || host.endsWith('.muse.ai') ||
       host === 'app.hark.com' || host.endsWith('.hark.com') ||
       host === 'cue.im' || host.endsWith('.cue.im') ||
       host === 'manus.im' || host.endsWith('.manus.im') ||
       host === 'doubao.com' || host.endsWith('.doubao.com') ||
-      isFlowHost;
+      isFlowHost ||
+      isChatGptHost;
     const isMetaAccountCenter = host === 'accountscenter.meta.com';
     const isExternalLoginHost =
       host === 'meta.com' || host.endsWith('.meta.com') ||
       host === 'facebook.com' || host.endsWith('.facebook.com') ||
       host === 'appleid.apple.com' ||
-      host === 'accounts.google.com' || host.endsWith('.accounts.google.com');
+      host === 'accounts.google.com' || host.endsWith('.accounts.google.com') ||
+      host === 'auth.openai.com' || host.endsWith('.auth.openai.com') ||
+      host === 'auth0.openai.com' ||
+      host === 'login.microsoftonline.com' ||
+      host === 'login.live.com' ||
+      host === 'account.live.com';
     const makeLoggedOut = (staleSession = false) => {
       window.__maamQuota = null;
       window.__maamQuotaDetail = null;
@@ -1788,7 +1840,7 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
       return r.width > 120 && r.height > 20;
     });
     if (isExternalLoginHost) {
-      if (/^\/(login|signin|signup|auth|v3\/signin|servicelogin|interactive|o\/oauth2)\b/i.test(path) || hasVisibleLoginInput()) {
+      if (/^\/(login|log-in|signin|sign-in|signup|sign-up|auth|authorize|email-verification|u\/login|v3\/signin|servicelogin|interactive|o\/oauth2)\b/i.test(path) || hasVisibleLoginInput()) {
         return makeLoggedOut(false);
       }
       if (isMetaAccountCenter && document.readyState !== 'loading') {
@@ -1834,6 +1886,24 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
     if (host === 'doubao.com' || host.endsWith('.doubao.com')) {
       if (document.readyState !== 'complete') {
         return makeLoading();
+      }
+      if (typeof window.__maamVerifySession === 'function') {
+        window.__maamVerifySession(false);
+      }
+      const ac = window.__maamAuthCheck;
+      if (!ac || ac.status === 'unknown') {
+        return makeLoading();
+      }
+      if (ac.status === 'invalid') {
+        return makeLoggedOut(false);
+      }
+    }
+    if (isChatGptHost) {
+      if (document.readyState !== 'complete') {
+        return makeLoading();
+      }
+      if (/^\/(auth|login|signin|signup)(?:\/|$)/i.test(path)) {
+        return makeLoggedOut(false);
       }
       if (typeof window.__maamVerifySession === 'function') {
         window.__maamVerifySession(false);
@@ -1985,6 +2055,7 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
         'header [class*="avatar" i] img',
         'nav [class*="avatar" i] img',
         'button[aria-label*="Google Account" i] img',
+        'button[data-testid="profile-button"] img',
         'img[src*="googleusercontent.com"]',
         'button[aria-label*="Profile" i] img',
         'button[aria-label*="Account" i] img',
@@ -2160,6 +2231,9 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
         } catch (_) {}
         return { text: '', pct: null, detail: null };
       }
+      if (isChatGptHost) {
+        return { text: '', pct: null, detail: null };
+      }
       return { text: 'Syncing quota…', pct: null, detail: null };
     };
 
@@ -2175,7 +2249,7 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
     }
 
     const bad = /^(support|privacy|help|legal|press|noreply|no-reply|info|security|contact|abuse|feedback|sales|terms|hello|team|admin|postmaster|notifications)@/i;
-    const providerMail = /@(?:[a-z0-9-]+\.)?(?:muse\.ai|hark\.com|cue\.im|manus\.im|meta\.com|facebook\.com)$/i;
+    const providerMail = /@(?:[a-z0-9-]+\.)?(?:muse\.ai|hark\.com|cue\.im|manus\.im|meta\.com|facebook\.com|openai\.com)$/i;
     const re = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
     const candidates = [];
     const pushRawEmails = (raw) => {
@@ -2192,7 +2266,7 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
           window.__maamNextFLen = nfLen;
           const nfEmails = [];
           let nfName = window.__maamNextFName || '';
-          const badNameRe = /^(?:Meta|Muse|Hark|Button|Settings|Profile|Account|User|Avatar|Loading|Unknown|Hatch|Home|Chat|New Chat|Log in|Sign up|待登录账号|已登录账号|通用|设置)$/i;
+          const badNameRe = /^(?:Meta|Muse|Hark|ChatGPT|Button|Settings|Profile|Account|User|Avatar|Loading|Unknown|Hatch|Home|Chat|New Chat|Log in|Sign up|待登录账号|已登录账号|通用|设置)$/i;
           const keyedEmailRe = /\\?"(?:email|user_email|userEmail|contact_email|contactEmail|primary_email|primaryEmail|email_address|emailAddress|billing_email|billingEmail|customer_email|customerEmail|login_email|loginEmail|account_email|accountEmail|verified_email|verifiedEmail|display_label|displayLabel|contact_point|contactPoint)\\?"\s*:\s*\\?"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\\?"/g;
           const keyedNameRe = /\\?"(?:display_name|displayName|full_name|fullName|preferred_username)\\?"\s*:\s*\\?"([^"\\]{2,60})\\?"/g;
           for (let i = 0; i < nfLen; i++) {
@@ -2702,6 +2776,13 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
     const promptText = __PROMPT__;
     const host = (location.hostname || '').toLowerCase();
     const path = (location.pathname || '').toLowerCase();
+    if (
+      (host === 'chatgpt.com' || host.endsWith('.chatgpt.com') || host === 'chat.openai.com') &&
+      window.__maamAuthCheck &&
+      window.__maamAuthCheck.status === 'invalid'
+    ) {
+      return JSON.stringify({ ok: false, status: 'logged_out', error: 'Account session expired; please sign in again' });
+    }
     const isVisibleEl = (el, minW = 16, minH = 12) => {
       if (!el || !el.isConnected) return false;
       const r = el.getBoundingClientRect();
@@ -4516,6 +4597,18 @@ pub struct AccountProxyHealthResult {
   pub message: String,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub route_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountNetworkInfo {
+  pub provider_id: ProviderId,
+  pub uuid: String,
+  pub ok: bool,
+  pub ip: Option<String>,
+  pub region: Option<String>,
+  pub provider: Option<String>,
+  pub error: Option<String>,
 }
 
 #[cfg(desktop)]
@@ -7703,6 +7796,67 @@ impl SessionManager {
       }
     }
     Ok(out)
+  }
+
+  pub async fn get_account_network_info(
+    &self,
+    raw_provider: &str,
+    raw_uuid: &str,
+  ) -> Result<AccountNetworkInfo, String> {
+    let provider_id =
+      ProviderId::parse(raw_provider).ok_or_else(|| "Invalid provider ID".to_string())?;
+    let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "Invalid account UUID".to_string())?;
+
+    let effective_proxy_res = {
+      let locked = self.inner.lock().await;
+      let acc = locked
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.provider_id == provider_id && a.uuid == uuid)
+        .ok_or_else(|| "Account does not exist or has been removed".to_string())?;
+      Self::resolve_account_effective_proxy(&locked.store, acc)
+    };
+
+    let effective_proxy = match effective_proxy_res {
+      Ok(proxy) => proxy,
+      Err(err) => {
+        return Ok(AccountNetworkInfo {
+          provider_id,
+          uuid,
+          ok: false,
+          ip: None,
+          region: None,
+          provider: None,
+          error: Some(err),
+        });
+      }
+    };
+
+    let proxy_str = effective_proxy
+      .as_ref()
+      .map(|u| u.as_str())
+      .unwrap_or("");
+    match platform::probe_proxy_exit_ip_info(proxy_str).await {
+      Some(info) => Ok(AccountNetworkInfo {
+        provider_id,
+        uuid,
+        ok: true,
+        ip: Some(info.ip),
+        region: info.region,
+        provider: info.provider,
+        error: None,
+      }),
+      None => Ok(AccountNetworkInfo {
+        provider_id,
+        uuid,
+        ok: false,
+        ip: None,
+        region: None,
+        provider: None,
+        error: Some("Unable to detect current egress IP".to_string()),
+      }),
+    }
   }
 
   pub async fn copy_account_cookie(
@@ -16577,6 +16731,10 @@ impl SessionManager {
                     if let Ok(u) = Url::parse("https://chatgpt.com/dots") {
                       let _ = wv.navigate(u);
                     }
+                  } else if key.provider_id.is_chatgpt() {
+                    if let Ok(u) = Url::parse("https://chatgpt.com/") {
+                      let _ = wv.navigate(u);
+                    }
                   } else if key.provider_id.is_flow() {
                     if let Ok(u) = Url::parse("https://flow.google.com/") {
                       let _ = wv.navigate(u);
@@ -19819,6 +19977,10 @@ impl SessionManager {
                 if let Ok(u) = Url::parse("https://chatgpt.com/dots") {
                   let _ = main_wv.navigate(u);
                 }
+              } else if key.provider_id.is_chatgpt() {
+                if let Ok(u) = Url::parse("https://chatgpt.com/") {
+                  let _ = main_wv.navigate(u);
+                }
               } else if key.provider_id.is_flow() {
                 if let Ok(u) = Url::parse("https://flow.google.com/") {
                   let _ = main_wv.navigate(u);
@@ -20693,6 +20855,8 @@ impl SessionManager {
       "Xiaodou"
     } else if provider_id.is_dot() {
       "Dot"
+    } else if provider_id.is_chatgpt() {
+      "ChatGPT"
     } else if provider_id.is_flow() {
       "Flow"
     } else if provider_id.is_api() {
@@ -22505,7 +22669,11 @@ impl SessionManager {
         .ok()
         .and_then(|u| u.host_str().map(|s| s.to_ascii_lowercase()))
         .unwrap_or_default();
-      let adapter = site_adapters::resolve_adapter_for_host(&app_data_dir, &host);
+      let adapter = site_adapters::resolve_adapter_for_provider_and_host(
+        &app_data_dir,
+        Some(member_key.provider_id.as_str()),
+        &host,
+      );
       let is_hark = host.contains("hark.com");
 
       let sync_js = build_group_sync_latest_js(&adapter, &raw_user_content);
@@ -22810,7 +22978,11 @@ impl SessionManager {
       return;
     };
     let cur_host = cur_url.host_str().unwrap_or("");
-    let adapter = site_adapters::resolve_adapter_for_host(&app_data_dir, cur_host);
+    let adapter = site_adapters::resolve_adapter_for_provider_and_host(
+      &app_data_dir,
+      Some(member_key.provider_id.as_str()),
+      cur_host,
+    );
     if adapter.thread_url_patterns.is_empty() {
       return;
     }
@@ -24577,7 +24749,11 @@ impl SessionManager {
           .to_string();
         let pre = url_opt.as_ref().map(Self::normalize_url_for_thread);
         (
-          site_adapters::resolve_adapter_for_host(&app_data_dir, &host),
+          site_adapters::resolve_adapter_for_provider_and_host(
+            &app_data_dir,
+            Some(member_key.provider_id.as_str()),
+            &host,
+          ),
           pre,
         )
       };
@@ -27902,6 +28078,16 @@ mod tests {
     assert!(IDENTITY_PROBE_JS.contains("labs.google.com"));
     assert!(IDENTITY_PROBE_JS.contains("accounts.google.com"));
     assert!(IDENTITY_PROBE_JS.contains("hasFlowSignedInDom"));
+  }
+
+  #[cfg(desktop)]
+  #[test]
+  fn chatgpt_identity_probe_and_init_include_session_and_auth_hosts() {
+    assert!(LOGIN_CAPTURE_INIT_JS.contains("isChatGptInitHost"));
+    assert!(LOGIN_CAPTURE_INIT_JS.contains("/api/auth/session"));
+    assert!(LOGIN_CAPTURE_INIT_JS.contains("chatgpt_unauth"));
+    assert!(IDENTITY_PROBE_JS.contains("isChatGptHost"));
+    assert!(IDENTITY_PROBE_JS.contains("auth.openai.com"));
   }
 
   #[tokio::test]

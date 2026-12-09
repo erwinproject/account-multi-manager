@@ -1692,7 +1692,10 @@ mod tests {
     let srv = LocalMediaServer::start(&base).expect("start local media server");
     let url = srv.url_for_filename(&filename).expect("url");
 
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+      .no_proxy()
+      .build()
+      .expect("no_proxy test client");
     let full = client.get(&url).send().await.expect("full get");
     assert_eq!(full.status().as_u16(), 200);
     assert_eq!(full.bytes().await.unwrap().as_ref(), b"0123456789ABCDEF");

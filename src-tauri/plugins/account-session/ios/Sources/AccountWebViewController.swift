@@ -752,7 +752,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       return
     }
     if AccountSessionCoordinator.shared.isGoogleOAuthHost(url) && !currentSpec.allowedHosts.contains("*") {
-      if currentSpec.providerId != "muse" && currentSpec.providerId != "flow" {
+      if currentSpec.providerId != "muse" && currentSpec.providerId != "flow" && currentSpec.providerId != "chatgpt" {
         if webView === popupWebView {
           closePopupWebView()
         }
@@ -766,7 +766,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       }
     }
     if AccountSessionCoordinator.shared.hostMatchesAllowed(url, allowedHosts: currentSpec.allowedHosts)
-      || ((currentSpec.providerId == "muse" || currentSpec.providerId == "flow")
+      || ((currentSpec.providerId == "muse" || currentSpec.providerId == "flow" || currentSpec.providerId == "chatgpt")
         && AccountSessionCoordinator.shared.isGoogleAuthSupportHost(url)) {
       if webView === popupWebView, let host = url.host {
         popupDomainLabel.text = "🔒 \(host)"
@@ -792,7 +792,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       persistLegacyCookiesIfNeeded()
       runProbeTick()
     }
-    if (currentSpec.providerId == "muse" || currentSpec.providerId == "flow"),
+    if (currentSpec.providerId == "muse" || currentSpec.providerId == "flow" || currentSpec.providerId == "chatgpt"),
        AccountSessionCoordinator.shared.isGoogleOAuthHost(webView.url) {
       let checkJs = "(() => { const t = (document.body?.innerText || '').toLowerCase(); return t.includes('disallowed_useragent') || t.includes('403. that’s an error') || t.includes(\"403. that's an error\"); })()"
       webView.evaluateJavaScript(checkJs) { [weak self] result, _ in
@@ -847,7 +847,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
        AccountSessionCoordinator.shared.isGoogleOAuthHost(target),
        !currentSpec.allowedHosts.contains("*"),
        currentSpec.providerId != "muse",
-       currentSpec.providerId != "flow" {
+       currentSpec.providerId != "flow",
+       currentSpec.providerId != "chatgpt" {
       AccountSessionCoordinator.shared.emitExternalAuthUnavailable(
         spec: currentSpec,
         reason: "iOS in-app WebView does not support Google OAuth; sign in with Chrome and import cookies instead",
@@ -1014,7 +1015,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     window.__maamNetHooked = true;
     const initHost = (location.hostname || '').toLowerCase();
     const isFlowInitHost = initHost === 'flow.google.com' || initHost.endsWith('.flow.google.com') || initHost === 'labs.google' || initHost.endsWith('.labs.google') || initHost === 'labs.google.com' || initHost.endsWith('.labs.google.com');
-    const isPrimaryHost = initHost === 'muse.ai' || initHost.endsWith('.muse.ai') || initHost === 'app.hark.com' || initHost.endsWith('.hark.com') || initHost === 'cue.im' || initHost.endsWith('.cue.im') || initHost === 'manus.im' || initHost.endsWith('.manus.im') || initHost === 'doubao.com' || initHost.endsWith('.doubao.com') || isFlowInitHost;
+    const isChatGptInitHost = initHost === 'chatgpt.com' || initHost.endsWith('.chatgpt.com') || initHost === 'chat.openai.com';
+    const isPrimaryHost = initHost === 'muse.ai' || initHost.endsWith('.muse.ai') || initHost === 'app.hark.com' || initHost.endsWith('.hark.com') || initHost === 'cue.im' || initHost.endsWith('.cue.im') || initHost === 'manus.im' || initHost.endsWith('.manus.im') || initHost === 'doubao.com' || initHost.endsWith('.doubao.com') || isFlowInitHost || isChatGptInitHost;
     const authCheck = window.__maamAuthCheck || { status: 'unknown', checkedAt: 0, inflight: false };
     window.__maamAuthCheck = authCheck;
     const markAuthInvalid = () => {
@@ -1183,8 +1185,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
           try {
             const parsedUrl = new URL(reqUrl || '', location.origin);
             const path = (parsedUrl.origin === location.origin || parsedUrl.hostname === 'api.manus.im') ? parsedUrl.pathname : '';
-            if (res.status === 401 && (path.startsWith('/api/') || (isFlowInitHost && path.startsWith('/fx/api/')) || parsedUrl.hostname === 'api.manus.im')) {
-              if ((initHost.endsWith('muse.ai') && path !== '/api/auth/check' && path !== '/api/client-version') || isFlowInitHost) {
+            if (res.status === 401 && (path.startsWith('/api/') || (isFlowInitHost && path.startsWith('/fx/api/')) || (isChatGptInitHost && path.startsWith('/backend-api/')) || parsedUrl.hostname === 'api.manus.im')) {
+              if ((initHost.endsWith('muse.ai') && path !== '/api/auth/check' && path !== '/api/client-version') || isFlowInitHost || isChatGptInitHost) {
                 if (typeof window.__maamVerifySession === 'function') window.__maamVerifySession(true);
               } else {
                 markAuthInvalid();
@@ -1286,6 +1288,32 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
               }
             }
           }
+        } else if (isChatGptInitHost) {
+          const r = await origFetch.call(window, '/api/auth/session', { credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' } });
+          if (r && r.status === 401) { markAuthInvalid(); return; }
+          if (r && r.status === 403) {
+            const ct403 = ((r.headers && r.headers.get('content-type')) || '').toLowerCase();
+            if (ct403.includes('json')) { markAuthInvalid(); return; }
+            authCheck.checkedAt = Date.now();
+            return;
+          }
+          if (r && r.ok) {
+            const ct = ((r.headers && r.headers.get('content-type')) || '').toLowerCase();
+            if (ct.includes('json')) {
+              const j = await r.json().catch(() => null);
+              if (j && typeof j === 'object' && !Array.isArray(j)) {
+                const tok = typeof j.accessToken === 'string' ? j.accessToken.trim() : '';
+                const u = j.user && typeof j.user === 'object' ? j.user : null;
+                if (tok || (u && (u.email || u.id))) {
+                  if (u && typeof u.email === 'string' && u.email.includes('@')) window.__maamApiEmail = u.email.trim().toLowerCase();
+                  markAuthOk();
+                  return;
+                }
+                markAuthInvalid();
+                return;
+              }
+            }
+          }
         }
         authCheck.checkedAt = Date.now();
       } catch (_) { authCheck.checkedAt = Date.now(); } finally { authCheck.inflight = false; }
@@ -1320,8 +1348,9 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     const path = (location.pathname || '').toLowerCase();
     const isMetaCenter = host === 'accountscenter.meta.com';
     const isFlowHost = host === 'flow.google.com' || host.endsWith('.flow.google.com') || host === 'labs.google' || host.endsWith('.labs.google') || host === 'labs.google.com' || host.endsWith('.labs.google.com');
-    const isPrimary = host === 'muse.ai' || host.endsWith('.muse.ai') || host === 'app.hark.com' || host.endsWith('.hark.com') || host === 'cue.im' || host.endsWith('.cue.im') || host === 'manus.im' || host.endsWith('.manus.im') || host === 'doubao.com' || host.endsWith('.doubao.com') || isFlowHost;
-    const isExtLogin = host === 'meta.com' || host.endsWith('.meta.com') || host === 'facebook.com' || host.endsWith('.facebook.com') || host === 'appleid.apple.com' || host === 'accounts.google.com' || host.endsWith('.accounts.google.com');
+    const isChatGptHost = host === 'chatgpt.com' || host.endsWith('.chatgpt.com') || host === 'chat.openai.com';
+    const isPrimary = host === 'muse.ai' || host.endsWith('.muse.ai') || host === 'app.hark.com' || host.endsWith('.hark.com') || host === 'cue.im' || host.endsWith('.cue.im') || host === 'manus.im' || host.endsWith('.manus.im') || host === 'doubao.com' || host.endsWith('.doubao.com') || isFlowHost || isChatGptHost;
+    const isExtLogin = host === 'meta.com' || host.endsWith('.meta.com') || host === 'facebook.com' || host.endsWith('.facebook.com') || host === 'appleid.apple.com' || host === 'accounts.google.com' || host.endsWith('.accounts.google.com') || host === 'auth.openai.com' || host.endsWith('.auth.openai.com') || host === 'auth0.openai.com' || host === 'login.microsoftonline.com' || host === 'login.live.com' || host === 'account.live.com';
     const loginInputs = document.querySelectorAll('input[type="email"], input[type="password"], input[type="tel"], input[autocomplete="one-time-code"], input[autocomplete*="email" i], input[inputmode="email"], input[inputmode="numeric"], input[name*="email" i], input[name*="phone" i], input[name*="code" i], input[name*="otp" i], input[id*="email" i], input[id*="code" i], input[id*="otp" i], input[maxlength="1"], input[maxlength="6"], input[placeholder*="邮箱"], input[placeholder*="手机"], input[placeholder*="验证码"], input[placeholder*="email" i], input[placeholder*="phone" i], input[placeholder*="code" i], input[aria-label*="邮箱"], input[aria-label*="验证码"], input[aria-label*="email" i], input[aria-label*="code" i]');
     const hasLoginInput = Array.from(loginInputs).some((i) => !i.disabled && !i.readOnly && i.getBoundingClientRect().width > 20);
     const activeEl = document.activeElement;
@@ -1344,13 +1373,25 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         const metaEmail = cands.find((e) => !providerMail.test(e)) || cands[0] || '';
         return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, typed, email: metaEmail, avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
       }
-      return JSON.stringify({ auth: false, loggedOut: /^\/(login|signin|signup|auth|v3\/signin|servicelogin|interactive|o\/oauth2)\b/i.test(path) || hasLoginInput || hasFocusedInput, staleSession: false, typed, email: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
+      return JSON.stringify({ auth: false, loggedOut: /^\/(login|log-in|signin|sign-in|signup|sign-up|auth|authorize|email-verification|u\/login|v3\/signin|servicelogin|interactive|o\/oauth2)\b/i.test(path) || hasLoginInput || hasFocusedInput, staleSession: false, typed, email: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
     }
     if (!isPrimary || document.readyState !== 'complete') {
       return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, typed, email: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
     }
     if (host === 'doubao.com' || host.endsWith('.doubao.com')) {
       if (typeof window.__maamVerifySession === 'function') window.__maamVerifySession();
+      if (!window.__maamAuthCheck || window.__maamAuthCheck.status === 'unknown') {
+        return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, typed, email: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
+      }
+      if (window.__maamAuthCheck.status === 'invalid') {
+        return JSON.stringify({ auth: false, loggedOut: true, staleSession: false, typed, email: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
+      }
+    }
+    if (isChatGptHost) {
+      if (/^\/(auth|login|signin|signup)(?:\/|$)/i.test(path)) {
+        return JSON.stringify({ auth: false, loggedOut: true, staleSession: false, typed, email: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
+      }
+      if (typeof window.__maamVerifySession === 'function') window.__maamVerifySession(false);
       if (!window.__maamAuthCheck || window.__maamAuthCheck.status === 'unknown') {
         return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, typed, email: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
       }

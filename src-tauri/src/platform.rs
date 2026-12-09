@@ -3626,12 +3626,105 @@ pub async fn test_proxy_node_latency(raw_proxy: &str) -> Result<ProxyTestResult,
   Ok(fallback_res)
 }
 
-pub async fn probe_proxy_exit_ip(raw_proxy: &str) -> Option<(String, Option<String>)> {
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExitIpInfo {
+  pub ip: String,
+  pub region: Option<String>,
+  pub provider: Option<String>,
+}
+
+fn format_exit_region(country: &str, region: &str, city: &str) -> Option<String> {
+  let c = country.trim();
+  let r = region.trim();
+  let ct = city.trim();
+  let local = match (ct.is_empty(), r.is_empty()) {
+    (false, false) if ct.eq_ignore_ascii_case(r) => Some(ct.to_string()),
+    (false, false) => Some(format!("{ct}, {r}")),
+    (false, true) => Some(ct.to_string()),
+    (true, false) => Some(r.to_string()),
+    (true, true) => None,
+  };
+  match (c.is_empty(), local) {
+    (false, Some(l)) => Some(format!("{c} · {l}")),
+    (false, None) => Some(c.to_string()),
+    (true, Some(l)) => Some(l),
+    (true, None) => None,
+  }
+}
+
+pub fn parse_ipinfo_json(val: &serde_json::Value) -> Option<ExitIpInfo> {
+  let ip = val
+    .get("ip")
+    .and_then(|v| v.as_str())
+    .map(str::trim)
+    .filter(|s| !s.is_empty())?;
+  let country = val.get("country").and_then(|v| v.as_str()).unwrap_or("");
+  let region_name = val.get("region").and_then(|v| v.as_str()).unwrap_or("");
+  let city = val.get("city").and_then(|v| v.as_str()).unwrap_or("");
+  let region = format_exit_region(country, region_name, city);
+  let provider = val
+    .get("org")
+    .and_then(|v| v.as_str())
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .map(ToString::to_string);
+  Some(ExitIpInfo {
+    ip: ip.to_string(),
+    region,
+    provider,
+  })
+}
+
+pub fn parse_ipwhois_json(val: &serde_json::Value) -> Option<ExitIpInfo> {
+  if val.get("success").and_then(|v| v.as_bool()) == Some(false) {
+    return None;
+  }
+  let ip = val
+    .get("ip")
+    .and_then(|v| v.as_str())
+    .map(str::trim)
+    .filter(|s| !s.is_empty())?;
+  let country = val
+    .get("country_code")
+    .and_then(|v| v.as_str())
+    .filter(|s| !s.trim().is_empty())
+    .or_else(|| val.get("country").and_then(|v| v.as_str()))
+    .unwrap_or("");
+  let region_name = val.get("region").and_then(|v| v.as_str()).unwrap_or("");
+  let city = val.get("city").and_then(|v| v.as_str()).unwrap_or("");
+  let region = format_exit_region(country, region_name, city);
+  let conn = val.get("connection");
+  let raw_provider = conn
+    .and_then(|c| c.get("isp"))
+    .and_then(|v| v.as_str())
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .or_else(|| {
+      conn
+        .and_then(|c| c.get("org"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    });
+  let asn = conn.and_then(|c| c.get("asn")).and_then(|v| v.as_u64());
+  let provider = raw_provider.map(|p| match asn {
+    Some(n) if !p.to_ascii_uppercase().starts_with(&format!("AS{n}")) => format!("AS{n} {p}"),
+    _ => p.to_string(),
+  });
+  Some(ExitIpInfo {
+    ip: ip.to_string(),
+    region,
+    provider,
+  })
+}
+
+pub async fn probe_proxy_exit_ip_info(raw_proxy: &str) -> Option<ExitIpInfo> {
   let proxy_opt = parse_account_proxy(raw_proxy).ok()?;
   let mut builder = new_reqwest_client_builder()
     .user_agent("curl/8.7.1")
     .connect_timeout(std::time::Duration::from_secs(3))
-    .timeout(std::time::Duration::from_millis(3500))
+    .timeout(std::time::Duration::from_millis(4500))
     .redirect(reqwest::redirect::Policy::none());
   if let Some(ref proxy_url) = proxy_opt {
     let effective = crate::proxy_bridge::resolve_local_http_proxy(proxy_url).ok()?;
@@ -3643,42 +3736,48 @@ pub async fn probe_proxy_exit_ip(raw_proxy: &str) -> Option<(String, Option<Stri
   if let Ok(resp) = client.get("https://ipinfo.io/json").send().await {
     if resp.status().is_success() {
       if let Ok(val) = resp.json::<serde_json::Value>().await {
-        if let Some(ip) = val.get("ip").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
-          let country = val.get("country").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
-          let city = val.get("city").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
-          let loc = match (country.is_empty(), city.is_empty()) {
-            (false, false) => Some(format!("{country} · {city}")),
-            (false, true) => Some(country.to_string()),
-            (true, false) => Some(city.to_string()),
-            (true, true) => None,
-          };
-          return Some((ip.to_string(), loc));
+        if let Some(info) = parse_ipinfo_json(&val) {
+          return Some(info);
         }
       }
     }
   }
 
-  let mut fallback_builder = new_reqwest_client_builder()
-    .user_agent("curl/8.7.1")
-    .connect_timeout(std::time::Duration::from_secs(3))
-    .timeout(std::time::Duration::from_secs(3))
-    .redirect(reqwest::redirect::Policy::none());
-  if let Some(ref proxy_url) = proxy_opt {
-    let effective = crate::proxy_bridge::resolve_local_http_proxy(proxy_url).ok()?;
-    let proxy = reqwest::Proxy::all(effective.as_str()).ok()?;
-    fallback_builder = fallback_builder.proxy(proxy);
-  }
-  let fallback_client = fallback_builder.build().ok()?;
-  if let Ok(resp) = fallback_client.get("https://api.ipify.org?format=json").send().await {
+  if let Ok(resp) = client.get("https://ipwho.is/").send().await {
     if resp.status().is_success() {
       if let Ok(val) = resp.json::<serde_json::Value>().await {
-        if let Some(ip) = val.get("ip").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
-          return Some((ip.to_string(), None));
+        if let Some(info) = parse_ipwhois_json(&val) {
+          return Some(info);
+        }
+      }
+    }
+  }
+
+  if let Ok(resp) = client.get("https://api.ipify.org?format=json").send().await {
+    if resp.status().is_success() {
+      if let Ok(val) = resp.json::<serde_json::Value>().await {
+        if let Some(ip) = val
+          .get("ip")
+          .and_then(|v| v.as_str())
+          .map(str::trim)
+          .filter(|s| !s.is_empty())
+        {
+          return Some(ExitIpInfo {
+            ip: ip.to_string(),
+            region: None,
+            provider: None,
+          });
         }
       }
     }
   }
   None
+}
+
+pub async fn probe_proxy_exit_ip(raw_proxy: &str) -> Option<(String, Option<String>)> {
+  probe_proxy_exit_ip_info(raw_proxy)
+    .await
+    .map(|info| (info.ip, info.region))
 }
 
 #[cfg(mobile)]
@@ -4039,5 +4138,67 @@ mod tests {
     for bad_code in [403, 407, 429, 451, 500, 502, 503, 504] {
       assert!(classify_proxy_probe_status(bad_code).is_err(), "expected {bad_code} err");
     }
+  }
+
+  #[test]
+  fn parse_ipinfo_and_ipwhois_extract_ip_region_and_provider() {
+    let ipinfo_same_city_region = serde_json::json!({
+      "ip": "1.2.3.4",
+      "city": "New York",
+      "region": "New York",
+      "country": "US",
+      "org": "AS15169 Google LLC"
+    });
+    assert_eq!(
+      parse_ipinfo_json(&ipinfo_same_city_region),
+      Some(ExitIpInfo {
+        ip: "1.2.3.4".to_string(),
+        region: Some("US · New York".to_string()),
+        provider: Some("AS15169 Google LLC".to_string()),
+      })
+    );
+
+    let ipinfo_diff_city_region = serde_json::json!({
+      "ip": "5.6.7.8",
+      "city": "Los Angeles",
+      "region": "California",
+      "country": "US",
+      "org": "AS13335 Cloudflare, Inc."
+    });
+    assert_eq!(
+      parse_ipinfo_json(&ipinfo_diff_city_region),
+      Some(ExitIpInfo {
+        ip: "5.6.7.8".to_string(),
+        region: Some("US · Los Angeles, California".to_string()),
+        provider: Some("AS13335 Cloudflare, Inc.".to_string()),
+      })
+    );
+
+    let ipwhois_ok = serde_json::json!({
+      "success": true,
+      "ip": "9.10.11.12",
+      "country_code": "ID",
+      "region": "Jakarta",
+      "city": "Jakarta",
+      "connection": {
+        "asn": 7713,
+        "isp": "PT Telekomunikasi Indonesia",
+        "org": "Telkom Indonesia"
+      }
+    });
+    assert_eq!(
+      parse_ipwhois_json(&ipwhois_ok),
+      Some(ExitIpInfo {
+        ip: "9.10.11.12".to_string(),
+        region: Some("ID · Jakarta".to_string()),
+        provider: Some("AS7713 PT Telekomunikasi Indonesia".to_string()),
+      })
+    );
+
+    let ipwhois_fail = serde_json::json!({
+      "success": false,
+      "message": "rate limit"
+    });
+    assert_eq!(parse_ipwhois_json(&ipwhois_fail), None);
   }
 }
