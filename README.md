@@ -71,7 +71,7 @@ Alat isolasi dan peralihan cepat multi-akun asisten AI lintas platform (macOS / 
 3. Di bawah kotak input, pilih mode **Paralel / Alur Tinjauan / Estafet A2A**, ketik pesan, dan gunakan `@anggota`, `@kanal`, atau `Semua Anggota` untuk memulai pertanyaan kolaboratif.
 4. **Remote Muse ↔ Google Flow (Desktop)**:
    - Tambahkan minimal 1 akun **Muse** dan 1+ akun **Flow · Google** (disarankan tiap akun Flow memakai node proxy terpisah di **Pool Proxy** agar bisa paralel tanpa limit IP), lalu pilih mode **Estafet A2A** (mis. 4–6 hop).
-   - Minta `@Muse` membuat prompt atau gambar lalu mengeksekusinya via `@Flow` (atau `@Flow` langsung). Muse akan mengirim blok ```` ```flow-cmd ```` secara otomatis, aplikasi menjalankan WebView2 Flow yang sudah login, menyimpan video/gambar ke lokal, menampilkannya di obrolan dengan tombol **Buka Folder** / **Simpan ke Unduhan**, dan meneruskan hasilnya kembali ke Muse untuk ditinjau.
+   - Awali pesan dengan `@NamaMuse ...` (mis. `@001 Buatkan prompt lalu generate di @Flow` atau `@yinda`): pada mode **Estafet A2A**, hanya `@mention` di awal pesan yang dieksekusi di Hop 0 agar `@Flow`/`@yinda` di dalam kalimat tetap diteruskan ke Muse untuk handoff Hop 1. Aplikasi otomatis menavigasi `flow.google.com` ke workspace Flow (`labs.google/fx/tools/flow`), mendeteksi UI Material Symbols, menjalankan WebView2 Flow yang sudah login, menyimpan video/gambar ke lokal, menampilkannya di obrolan dengan tombol **Buka Folder** / **Simpan ke Unduhan**, dan meneruskan hasilnya kembali ke Muse untuk ditinjau.
    - Jika satu akun Flow kehabisan kredit atau terkena *rate limit*, aplikasi otomatis melakukan failover ke akun Flow lain yang tersedia di grup (atau menyebar batch multi-shot ke beberapa akun Flow secara bersamaan).
 
 ### 2. Impor Cookie untuk Login (Mengatasi Google OAuth yang Tidak Bisa Disematkan)
@@ -275,7 +275,7 @@ Buka [GitHub Releases](https://github.com/ldjx7/multi-agent-account-manager/rele
 - **Pemeriksaan Pembaruan di Klien**: Di desktop, klik tombol **"Perbarui"** di bagian bawah bilah kiri; di seluler, buka **"Saya → Periksa Pembaruan"** untuk memeriksa versi terbaru, mengunduh, memverifikasi, dan memasang dengan satu klik (iOS mengarahkan ke halaman rilis untuk mengunduh IPA terbaru); aplikasi juga melakukan pemeriksaan senyap sekali saat dimulai dan menampilkan titik merah jika ada pembaruan.
 - **Merilis Versi Baru bagi Pengelola**:
   1. Perbarui nomor versi aplikasi secara bersamaan di `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, dan `src-tauri/tauri.conf.json`.
-  2. Commit dan push tag `v*` (GitHub Actions akan otomatis mengompilasi paket untuk keempat platform: macOS / Windows / Android / iOS, membuat `latest.json`, dan membuat Release):
+  2. Commit dan push tag `v*` (saat ini [release.yml](.github/workflows/release.yml) dikonfigurasi membangun versi **Desktop Windows** terlebih dahulu sementara job Android / macOS / iOS di-comment dan dapat diaktifkan kembali kapan saja, lalu membuat `latest.json` dan GitHub Release):
 
      ```bash
      git tag v0.3.0

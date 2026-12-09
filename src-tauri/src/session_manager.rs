@@ -3499,6 +3499,7 @@ fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
     };
 
     const normWs = (s) => (s || '').replace(/\s+/g, ' ').trim();
+    const isFooterLine = (l) => l.includes('without repeating the bracketed section headers') || l.includes('不要复述上方方括号标题') || l.includes('不要重复上方协议标签') || l.includes('不要重复以上协议标签');
     const promptNorm = (job.promptText || '').trim();
     const promptNormWs = normWs(promptNorm);
     const isSameAsPrompt = (t) => {
@@ -20682,6 +20683,8 @@ impl SessionManager {
       "Xiaodou"
     } else if provider_id.is_dot() {
       "Dot"
+    } else if provider_id.is_flow() {
+      "Flow"
     } else if provider_id.is_api() {
       "API"
     } else if provider_id.is_cli() {
@@ -20765,6 +20768,86 @@ impl SessionManager {
       }
     }
     (false, mentioned)
+  }
+
+  #[cfg_attr(not(desktop), allow(dead_code))]
+  fn parse_leading_at_mentions(
+    content: &str,
+    members: &[(AccountKey, String)],
+  ) -> Vec<AccountKey> {
+    let sorted_aliases = Self::build_member_mention_tokens(members);
+    let mut mentioned = Vec::new();
+    let mut rest = content.trim_start();
+    while let Some(after) = rest.strip_prefix('@') {
+      let mut matched: Option<(AccountKey, usize)> = None;
+      for (key, alias) in &sorted_aliases {
+        if let Some(end) = Self::starts_with_ignore_case(after, alias) {
+          let needs_ascii_boundary = alias
+            .chars()
+            .last()
+            .is_some_and(|c| c.is_ascii_alphanumeric());
+          if needs_ascii_boundary
+            && after[end..]
+              .chars()
+              .next()
+              .is_some_and(|next| next.is_ascii_alphanumeric())
+          {
+            continue;
+          }
+          matched = Some(((*key).clone(), end));
+          break;
+        }
+      }
+      let Some((key, end)) = matched else {
+        break;
+      };
+      if !mentioned.contains(&key) {
+        mentioned.push(key);
+      }
+      rest = after[end..].trim_start_matches(|c: char| {
+        c.is_whitespace() || matches!(c, ',' | '，' | '、' | ';' | ':')
+      });
+    }
+    mentioned
+  }
+
+  #[cfg_attr(not(desktop), allow(dead_code))]
+  fn strip_leading_at_mentions(content: &str, members: &[(AccountKey, String)]) -> String {
+    let sorted_aliases = Self::build_member_mention_tokens(members);
+    let mut rest = content.trim_start();
+    while let Some(after) = rest.strip_prefix('@') {
+      let mut matched_end: Option<usize> = None;
+      for (_, alias) in &sorted_aliases {
+        if let Some(end) = Self::starts_with_ignore_case(after, alias) {
+          let needs_ascii_boundary = alias
+            .chars()
+            .last()
+            .is_some_and(|c| c.is_ascii_alphanumeric());
+          if needs_ascii_boundary
+            && after[end..]
+              .chars()
+              .next()
+              .is_some_and(|next| next.is_ascii_alphanumeric())
+          {
+            continue;
+          }
+          matched_end = Some(end);
+          break;
+        }
+      }
+      let Some(end) = matched_end else {
+        break;
+      };
+      rest = after[end..].trim_start_matches(|c: char| {
+        c.is_whitespace() || matches!(c, ',' | '，' | '、' | ';' | ':')
+      });
+    }
+    let out = rest.trim().to_string();
+    if out.is_empty() {
+      Self::strip_routing_mentions(content, members)
+    } else {
+      out
+    }
   }
 
   #[cfg_attr(not(desktop), allow(dead_code))]
@@ -21743,9 +21826,28 @@ impl SessionManager {
       })
       .collect();
 
-    let has_inline_mentions = !mentioned_keys.is_empty();
-    let explicit_targets: Vec<(AccountKey, String)> = if has_inline_mentions {
+    let workflow_mode = locked
+      .store
+      .group_chats
+      .iter()
+      .find(|g| g.id == group_id)
+      .map(|g| g.workflow_mode)
+      .unwrap_or(GroupWorkflowMode::Parallel);
+
+    let effective_mentions = if workflow_mode == GroupWorkflowMode::A2aRelay {
+      let leading = Self::parse_leading_at_mentions(trimmed_content, eligible_members);
+      if !leading.is_empty() {
+        leading
+      } else {
+        mentioned_keys
+      }
+    } else {
       mentioned_keys
+    };
+
+    let has_inline_mentions = !effective_mentions.is_empty();
+    let explicit_targets: Vec<(AccountKey, String)> = if has_inline_mentions {
+      effective_mentions
         .into_iter()
         .filter_map(|mk| {
           eligible_members
@@ -23116,7 +23218,13 @@ impl SessionManager {
       .collect();
 
     let is_hark = member_key.provider_id.is_hark();
-    let stripped_question = Self::strip_routing_mentions(raw_user_content, &member_pairs);
+    let stripped_question = if group.workflow_mode == GroupWorkflowMode::A2aRelay
+      && !Self::parse_leading_at_mentions(raw_user_content, &member_pairs).is_empty()
+    {
+      Self::strip_leading_at_mentions(raw_user_content, &member_pairs)
+    } else {
+      Self::strip_routing_mentions(raw_user_content, &member_pairs)
+    };
     let clean_question = if is_hark {
       Self::adapt_question_for_hark(&stripped_question)
     } else {
@@ -25241,6 +25349,22 @@ impl SessionManager {
 
       Self::wake_and_settle_group_webview(&wv).await;
 
+      // Pre-navigate from marketing root (https://flow.google.com/) to the Flow workspace
+      // so the dashboard/editor DOM is loaded before automation begins.
+      if let Ok(cur_u) = wv.url() {
+        let host_low = cur_u.host_str().unwrap_or("").to_ascii_lowercase();
+        let path_low = cur_u.path().to_ascii_lowercase();
+        if (host_low == "flow.google.com" || host_low.ends_with(".flow.google.com"))
+          && !path_low.contains("/fx/")
+          && !path_low.contains("/project/")
+        {
+          if let Ok(ws_url) = Url::parse("https://labs.google/fx/tools/flow") {
+            let _ = wv.navigate(ws_url);
+            Self::wait_webview_settled(&wv, 30).await;
+          }
+        }
+      }
+
       // Navigate to explicit URL or this account's own bound project if currently on landing page
       let target_nav_url = match &cmd.project {
         FlowProjectTarget::Url(u) => Url::parse(u).ok(),
@@ -25263,6 +25387,43 @@ impl SessionManager {
       }
 
       let ref_images = self.resolve_flow_reference_images(group_id, cmd).await;
+      let stage_refs = |wv_ref: &tauri::Webview| {
+        let images = ref_images.clone();
+        let mid = msg_id.to_string();
+        let wv_c = wv_ref.clone();
+        async move {
+          for (f_idx, img) in images.iter().enumerate() {
+            let raw_chunks: Vec<&[u8]> = img.bytes.chunks(192 * 1024).collect();
+            let total_chunks = raw_chunks.len().max(1);
+            for (c_idx, chunk) in raw_chunks.into_iter().enumerate() {
+              let chunk_b64 = base64::engine::general_purpose::STANDARD.encode(chunk);
+              let js = flow_bridge::build_flow_stage_file_chunk_js(
+                &mid,
+                f_idx,
+                &img.filename,
+                &img.mime_type,
+                c_idx,
+                total_chunks,
+                &chunk_b64,
+              );
+              let staged = Self::eval_json_callback(&wv_c, &js).await;
+              if !staged
+                .as_ref()
+                .and_then(|v| v.get("ok"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+              {
+                return Err((
+                  FlowFailureKind::TransientError,
+                  format!("Failed to stage reference image \"{}\" into Flow", img.filename),
+                ));
+              }
+            }
+          }
+          Ok(())
+        }
+      };
+
       if !ref_images.is_empty() {
         let _ = self
           .update_group_message_state(
@@ -25275,34 +25436,7 @@ impl SessionManager {
             false,
           )
           .await;
-        for (f_idx, img) in ref_images.iter().enumerate() {
-          let raw_chunks: Vec<&[u8]> = img.bytes.chunks(192 * 1024).collect();
-          let total_chunks = raw_chunks.len().max(1);
-          for (c_idx, chunk) in raw_chunks.into_iter().enumerate() {
-            let chunk_b64 = base64::engine::general_purpose::STANDARD.encode(chunk);
-            let js = flow_bridge::build_flow_stage_file_chunk_js(
-              msg_id,
-              f_idx,
-              &img.filename,
-              &img.mime_type,
-              c_idx,
-              total_chunks,
-              &chunk_b64,
-            );
-            let staged = Self::eval_json_callback(&wv, &js).await;
-            if !staged
-              .as_ref()
-              .and_then(|v| v.get("ok"))
-              .and_then(|v| v.as_bool())
-              .unwrap_or(false)
-            {
-              return Err((
-                FlowFailureKind::TransientError,
-                format!("Failed to stage reference image \"{}\" into Flow", img.filename),
-              ));
-            }
-          }
-        }
+        stage_refs(&wv).await?;
       }
 
       let adapter = site_adapters::resolve_adapter_for_host(&app_data_dir, "flow.google.com");
@@ -25324,11 +25458,13 @@ impl SessionManager {
 
       let poll_js = flow_bridge::build_flow_poll_job_js(msg_id);
       let mut last_step = String::new();
+      let mut bridge_reinjects = 0u8;
       for _ in 0..370 {
         tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
         let Some(poll_res) = Self::eval_json_callback(&wv, &poll_js).await else {
           continue;
         };
+        let ok_flag = poll_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
         let state = poll_res
           .get("state")
           .and_then(|v| v.as_str())
@@ -25339,6 +25475,27 @@ impl SessionManager {
           .unwrap_or("")
           .trim()
           .to_string();
+        let err_raw = poll_res
+          .get("error")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim()
+          .to_string();
+
+        // If clicking "Create with Flow" / "New project" triggered a full page navigation,
+        // window.__maamFlowBridge is cleared; wait for the new page to settle and re-inject.
+        if !ok_flag && err_raw.contains("Flow bridge job missing") && bridge_reinjects < 2 {
+          bridge_reinjects += 1;
+          Self::wait_webview_settled(&wv, 25).await;
+          if !ref_images.is_empty() {
+            stage_refs(&wv).await?;
+          }
+          if let Some(re_res) = Self::eval_json_callback(&wv, &start_js).await {
+            if re_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+              continue;
+            }
+          }
+        }
 
         if !step.is_empty() && step != last_step && state == "running" {
           last_step = step.clone();
@@ -27838,6 +27995,128 @@ mod tests {
       .await
       .unwrap();
     assert_eq!(wf.group_chats[0].max_relay_hops, 6);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+  }
+
+  #[cfg(desktop)]
+  #[test]
+  fn build_group_poll_js_defines_is_footer_line() {
+    let adapter = site_adapters::builtin_site_adapters()
+      .into_iter()
+      .find(|a| a.id == "muse")
+      .expect("muse adapter");
+    let poll_js = build_group_poll_js(&adapter, "job-1");
+    assert!(
+      poll_js.contains("const isFooterLine ="),
+      "build_group_poll_js must define isFooterLine to avoid ReferenceError"
+    );
+  }
+
+  #[tokio::test]
+  async fn a2a_relay_routes_only_leading_mentions_at_hop0_and_preserves_inline_handoff_mentions() {
+    let temp_dir = std::env::temp_dir().join(format!("maam-a2a-lead-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let mgr = SessionManager::new(temp_dir.clone());
+
+    let muse_key = AccountKey {
+      provider_id: ProviderId::muse(),
+      uuid: "00000000-0000-4000-8000-000000000801".to_string(),
+    };
+    let muse2_key = AccountKey {
+      provider_id: ProviderId::muse(),
+      uuid: "00000000-0000-4000-8000-000000000802".to_string(),
+    };
+    let flow_key = AccountKey {
+      provider_id: ProviderId::flow(),
+      uuid: "00000000-0000-4000-8000-000000000803".to_string(),
+    };
+
+    let mut m1 = make_test_account(ProviderId::muse(), &muse_key.uuid, "001");
+    m1.auth_state = AuthState::Authenticated;
+    let mut m2 = make_test_account(ProviderId::muse(), &muse2_key.uuid, "002");
+    m2.auth_state = AuthState::Authenticated;
+    let mut f1 = make_test_account(ProviderId::flow(), &flow_key.uuid, "yinda");
+    f1.auth_state = AuthState::Authenticated;
+
+    {
+      let mut locked = mgr.inner.lock().await;
+      locked.store.accounts = vec![m1, m2, f1];
+      locked.store.group_chats.push(GroupChatRecord {
+        id: "g-lead".to_string(),
+        name: "Lead Test".to_string(),
+        members: vec![muse_key.clone(), muse2_key.clone(), flow_key.clone()],
+        created_at_ms: 1,
+        messages: vec![],
+        shared_context: String::new(),
+        shared_skills: vec![],
+        member_roles: vec![],
+        workflow_mode: GroupWorkflowMode::A2aRelay,
+        max_relay_hops: 4,
+        thread_bindings: vec![],
+      });
+
+      let eligible = SessionManager::collect_group_eligible_members_locked(&locked, 0);
+      let msg = "@001 Buatkan prompt sinematik lalu generate di @yinda pakai Veo 3 Fast";
+      let targets_a2a = SessionManager::resolve_group_dispatch_targets_locked(
+        &mut locked,
+        "g-lead",
+        msg,
+        &eligible,
+        None,
+        None,
+        1_000,
+      )
+      .unwrap();
+      assert_eq!(targets_a2a.len(), 1);
+      assert_eq!(targets_a2a[0].0, muse_key);
+
+      let both_leading = SessionManager::resolve_group_dispatch_targets_locked(
+        &mut locked,
+        "g-lead",
+        "@001 @002 bahas topik ini",
+        &eligible,
+        None,
+        None,
+        2_000,
+      )
+      .unwrap();
+      assert_eq!(both_leading.len(), 2);
+
+      // Parallel mode still dispatches all mentions anywhere in the message
+      locked.store.group_chats[0].workflow_mode = GroupWorkflowMode::Parallel;
+      let targets_parallel = SessionManager::resolve_group_dispatch_targets_locked(
+        &mut locked,
+        "g-lead",
+        msg,
+        &eligible,
+        None,
+        None,
+        3_000,
+      )
+      .unwrap();
+      assert_eq!(targets_parallel.len(), 2);
+
+      locked.store.group_chats[0].workflow_mode = GroupWorkflowMode::A2aRelay;
+    }
+
+    let (_, _, muse_prompt, _) = mgr
+      .build_turn_prompt_for_member(
+        "g-lead",
+        &muse_key,
+        0,
+        "m1",
+        "u1",
+        "@001 Buatkan prompt sinematik lalu generate di @yinda pakai Veo 3 Fast",
+        None,
+        0,
+      )
+      .await
+      .unwrap();
+    assert!(
+      muse_prompt.contains("@yinda"),
+      "A2A prompt for Muse should preserve mid-sentence @yinda target"
+    );
 
     let _ = std::fs::remove_dir_all(&temp_dir);
   }

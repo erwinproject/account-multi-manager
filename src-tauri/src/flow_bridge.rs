@@ -952,6 +952,25 @@ pub fn build_flow_start_job_js(
     br.jobs[jobId] = job;
 
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const queryAllDeep = (sel, root = document) => {
+      const out = [];
+      const seen = new Set();
+      const visit = (node) => {
+        if (!node || typeof node.querySelectorAll !== 'function') return;
+        try {
+          for (const el of node.querySelectorAll(sel)) {
+            if (!seen.has(el)) { seen.add(el); out.push(el); }
+          }
+        } catch (_) {}
+        try {
+          for (const all of node.querySelectorAll('*')) {
+            if (all.shadowRoot) visit(all.shadowRoot);
+          }
+        } catch (_) {}
+      };
+      visit(root);
+      return out;
+    };
     const isVis = (el, minW = 14, minH = 14) => {
       if (!el || !el.isConnected) return false;
       const r = el.getBoundingClientRect();
@@ -980,35 +999,65 @@ pub fn build_flow_start_job_js(
       }
     };
     const findComposer = () => {
-      const sels = Array.isArray(adapter.composerSelectors) ? adapter.composerSelectors : [];
-      for (const s of sels) {
-        try {
-          const list = Array.from(document.querySelectorAll(s)).filter((el) => !el.disabled && !el.readOnly && isVis(el, 80, 18));
-          if (list.length > 0) {
-            list.sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
-            return list[0];
-          }
-        } catch (_) {}
+      const extraSels = [
+        '#PINHOLE_TEXT_AREA_ELEMENT_ID',
+        'textarea',
+        '[contenteditable="true"]',
+        '[role="textbox"]',
+        '[data-slate-editor="true"]',
+        '.ProseMirror'
+      ];
+      const adapterSels = Array.isArray(adapter.composerSelectors) ? adapter.composerSelectors : [];
+      const allSels = [...adapterSels, ...extraSels];
+      for (const s of allSels) {
+        if (!s) continue;
+        const list = queryAllDeep(s).filter((el) => {
+          if (el.disabled || el.readOnly) return false;
+          if (el.getAttribute('aria-disabled') === 'true') return false;
+          if (el.getAttribute('contenteditable') === 'false') return false;
+          const ph = ((el.getAttribute('placeholder') || el.getAttribute('aria-label') || '') + '').toLowerCase();
+          if (/\b(search|filter)\b|cari/i.test(ph)) return false;
+          return isVis(el, 40, 14);
+        });
+        if (list.length > 0) {
+          list.sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
+          return list[0];
+        }
       }
-      const fb = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
-        .filter((el) => !el.disabled && !el.readOnly && isVis(el, 80, 18));
-      fb.sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
-      return fb[0] || null;
+      return null;
+    };
+    const findClickByRegex = (re, root = document, maxLen = 80) => {
+      const candidates = queryAllDeep('button, [role="button"], [role="tab"], [role="menuitem"], [role="option"], a', root);
+      for (const el of candidates) {
+        if (!isVis(el, 16, 16) || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+        const txt = elText(el);
+        if (!txt || txt.length > maxLen) continue;
+        if (re.test(txt)) return el;
+      }
+      return null;
+    };
+    const findNewProjectBtn = () => {
+      const nSels = Array.isArray(adapter.newChatSelectors) ? adapter.newChatSelectors : [];
+      for (const s of nSels) {
+        if (!s) continue;
+        const hit = queryAllDeep(s).find((el) => isVis(el, 24, 20));
+        if (hit) return hit;
+      }
+      return findClickByRegex(/(?:new\s*project|start\s*new\s*project|proyek\s*baru)/i, document, 80);
     };
     const isAuthBlocked = () => {
       const host = (location.hostname || '').toLowerCase();
       if (host.includes('accounts.google.com')) return true;
-      const btns = Array.from(document.querySelectorAll('button, a[role="button"], a[href]'));
-      const hasSignIn = btns.some((b) => isVis(b, 40, 20) && /^(sign in|create with flow|log in|masuk|登录)$/i.test(elText(b)));
-      return hasSignIn && !findComposer();
-    };
-    const findClickByRegex = (re, root = document) => {
-      const candidates = Array.from(root.querySelectorAll('button, [role="button"], [role="tab"], [role="menuitem"], [role="option"], a'));
-      for (const el of candidates) {
-        if (!isVis(el, 16, 16) || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
-        if (re.test(elText(el))) return el;
-      }
-      return null;
+      if (findComposer() || findNewProjectBtn()) return false;
+      const btns = queryAllDeep('button, a[role="button"], a[href]');
+      const hasSignIn = btns.some((b) => {
+        if (!isVis(b, 40, 20)) return false;
+        const txt = elText(b);
+        if (!txt || txt.length > 48) return false;
+        if (/new\s*project|create\s*with\s*flow/i.test(txt)) return false;
+        return /(?:^|\b)(?:sign\s*in|log\s*in|masuk|登录)(?:\b|$)/i.test(txt);
+      });
+      return hasSignIn;
     };
     const setComposerText = (el, text) => {
       el.focus();
@@ -1035,11 +1084,11 @@ pub fn build_flow_start_job_js(
     };
     const snapshotDomMedia = () => {
       const urls = new Set();
-      for (const v of document.querySelectorAll('video')) {
+      for (const v of queryAllDeep('video')) {
         const src = v.currentSrc || v.src || v.querySelector('source')?.src || '';
         if (src) urls.add(src);
       }
-      for (const img of document.querySelectorAll('img')) {
+      for (const img of queryAllDeep('img')) {
         if (!isVis(img, 120, 120)) continue;
         const src = img.currentSrc || img.src || '';
         if (src && !src.startsWith('data:image/svg')) urls.add(src);
@@ -1047,7 +1096,7 @@ pub fn build_flow_start_job_js(
       return urls;
     };
     const detectFlowErrorToast = () => {
-      const alerts = Array.from(document.querySelectorAll('[role="alert"], [role="status"], [class*="toast" i], [class*="error" i], [class*="snackbar" i]'));
+      const alerts = queryAllDeep('[role="alert"], [role="status"], [class*="toast" i], [class*="error" i], [class*="snackbar" i]');
       for (const a of alerts) {
         if (!isVis(a, 40, 16)) continue;
         const txt = elText(a);
@@ -1059,9 +1108,9 @@ pub fn build_flow_start_job_js(
       return '';
     };
     const isGenerating = () => {
-      const bars = Array.from(document.querySelectorAll('[role="progressbar"], [aria-busy="true"]')).filter((e) => isVis(e, 12, 12));
+      const bars = queryAllDeep('[role="progressbar"], [aria-busy="true"]').filter((e) => isVis(e, 12, 12));
       if (bars.length > 0) return true;
-      const bodyNodes = Array.from(document.querySelectorAll('span, div, p')).filter((e) => e.children.length === 0 && isVis(e, 16, 12));
+      const bodyNodes = queryAllDeep('span, div, p').filter((e) => e.children.length === 0 && isVis(e, 16, 12));
       for (const n of bodyNodes) {
         const t = elText(n);
         if (/^(?:\d{1,3}%|generating\b|queued\b|rendering\b)/i.test(t)) return true;
@@ -1071,12 +1120,6 @@ pub fn build_flow_start_job_js(
 
     (async () => {
       try {
-        if (isAuthBlocked()) {
-          job.state = 'needs_auth';
-          job.error = 'Google Flow account is signed out; please sign in on the Flow page.';
-          return;
-        }
-
         if (cmd.action === 'status') {
           const mediaUrls = Array.from(snapshotDomMedia());
           const credMatch = (document.body?.innerText || '').match(/(\d[\d,]*)\s*(?:ai\s*)?credits?/i);
@@ -1098,26 +1141,47 @@ pub fn build_flow_start_job_js(
           }
         }
 
-        if (cmd.action === 'new_project' || cmd.project === 'new' || !findComposer()) {
-          job.step = 'Opening new Google Flow project…';
-          let newBtn = null;
-          const nSels = Array.isArray(adapter.newChatSelectors) ? adapter.newChatSelectors : [];
-          for (const s of nSels) {
-            try {
-              newBtn = Array.from(document.querySelectorAll(s)).find((el) => isVis(el, 24, 20));
-              if (newBtn) break;
-            } catch (_) {}
+        let clickedProjectBtn = false;
+        let authTicks = 0;
+        for (let waitTick = 0; waitTick < 40; waitTick++) {
+          if (isAuthBlocked()) {
+            authTicks += 1;
+            if (authTicks >= 8) {
+              job.state = 'needs_auth';
+              job.error = 'Google Flow account is signed out; please sign in on the Flow page.';
+              return;
+            }
+            await sleep(500);
+            continue;
           }
-          if (!newBtn) {
-            newBtn = findClickByRegex(/^\+?\s*(new project|create with flow|proyek baru)/i);
+          authTicks = 0;
+
+          const hasComp = Boolean(findComposer());
+          if (hasComp && cmd.action !== 'new_project' && cmd.project !== 'new') {
+            break;
           }
-          if (newBtn) {
-            clickEl(newBtn);
-            for (let i = 0; i < 30; i++) {
-              await sleep(500);
+
+          if (!clickedProjectBtn) {
+            const newBtn = findNewProjectBtn()
+              || findClickByRegex(/(?:create\s*with\s*flow|open\s*flow|get\s*started)/i, document, 60);
+            if (newBtn) {
+              job.step = 'Opening Google Flow project workspace…';
+              clickedProjectBtn = true;
+              clickEl(newBtn);
+              for (let i = 0; i < 30; i++) {
+                await sleep(500);
+                if (findComposer()) break;
+                const followNew = findNewProjectBtn();
+                if (followNew && followNew !== newBtn) {
+                  clickEl(followNew);
+                }
+              }
               if (findComposer()) break;
             }
+          } else if (hasComp) {
+            break;
           }
+          await sleep(500);
         }
 
         if (isAuthBlocked()) {
@@ -1128,8 +1192,14 @@ pub fn build_flow_start_job_js(
 
         const composer = findComposer();
         if (!composer) {
+          const inpCount = queryAllDeep('textarea, input, [contenteditable="true"], [role="textbox"]').length;
+          const btnLabels = queryAllDeep('button, [role="button"], a[role="button"]')
+            .filter((b) => isVis(b, 16, 14))
+            .map((b) => elText(b).slice(0, 32))
+            .filter(Boolean)
+            .slice(0, 8);
           job.state = 'error';
-          job.error = 'Google Flow prompt composer not found on page; ensure Flow editor is loaded.';
+          job.error = `Google Flow prompt composer not found on page (url=${location.href}, title=${document.title}, inputs=${inpCount}, buttons=[${btnLabels.join(' | ')}])`;
           return;
         }
         job.projectUrl = location.href;
@@ -1168,10 +1238,10 @@ pub fn build_flow_start_job_js(
 
         if (cmd.model || cmd.aspectRatio || cmd.outputs) {
           job.step = 'Applying Flow generation settings…';
-          const settingsBtn = Array.from(document.querySelectorAll('button, [role="button"]')).find((b) => {
+          const settingsBtn = queryAllDeep('button, [role="button"]').find((b) => {
             if (!isVis(b, 20, 20)) return false;
             const t = elText(b).toLowerCase();
-            return /settings|tune|aspect|outputs|veo|imagen/i.test(t);
+            return t.length <= 64 && /settings|tune|aspect|outputs|veo|imagen/i.test(t);
           });
           if (settingsBtn) {
             clickEl(settingsBtn);
@@ -1189,7 +1259,7 @@ pub fn build_flow_start_job_js(
               else job.warnings.push(`Model "${cmd.model}" option not matched.`);
             }
             if (cmd.outputs) {
-              const oBtn = findClickByRegex(new RegExp(`^${cmd.outputs}$`));
+              const oBtn = findClickByRegex(new RegExp(`\\b${cmd.outputs}\\b`));
               if (oBtn) { clickEl(oBtn); await sleep(200); }
             }
             document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -1200,13 +1270,13 @@ pub fn build_flow_start_job_js(
         const staged = Array.isArray(br.stagedFiles[jobId]) ? br.stagedFiles[jobId].filter(Boolean) : [];
         if (staged.length > 0) {
           job.step = `Attaching ${staged.length} reference image(s)…`;
-          let fileInput = Array.from(document.querySelectorAll('input[type="file"]')).find((inp) => !inp.disabled);
+          let fileInput = queryAllDeep('input[type="file"]').find((inp) => !inp.disabled);
           if (!fileInput) {
-            const addTrigger = findClickByRegex(/(?:add\s*frame|add\s*ingredient|upload|add\s*image|first\s*frame|^\+$)/i);
+            const addTrigger = findClickByRegex(/(?:add\s*frame|add\s*ingredient|upload|add\s*image|first\s*frame|add_photo_alternate|\+)/i, document, 48);
             if (addTrigger) {
               clickEl(addTrigger);
               await sleep(450);
-              fileInput = Array.from(document.querySelectorAll('input[type="file"]')).find((inp) => !inp.disabled);
+              fileInput = queryAllDeep('input[type="file"]').find((inp) => !inp.disabled);
             }
           }
           if (fileInput) {
@@ -1222,7 +1292,7 @@ pub fn build_flow_start_job_js(
             fileInput.dispatchEvent(new Event('input', { bubbles: true }));
             fileInput.dispatchEvent(new Event('change', { bubbles: true }));
             await sleep(900);
-            const cropConfirm = findClickByRegex(/^(crop\s*and\s*save|save|confirm|apply|done)$/i);
+            const cropConfirm = findClickByRegex(/(?:crop\s*and\s*save|confirm|apply|\bsave\b|\bdone\b)/i, document, 48);
             if (cropConfirm) {
               clickEl(cropConfirm);
               await sleep(900);
@@ -1246,20 +1316,19 @@ pub fn build_flow_start_job_js(
         const findSubmitBtn = () => {
           const sels = Array.isArray(adapter.sendButtonSelectors) ? adapter.sendButtonSelectors : [];
           for (const s of sels) {
-            try {
-              const b = Array.from(document.querySelectorAll(s)).find((el) => isVis(el, 22, 22) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
-              if (b) return b;
-            } catch (_) {}
+            if (!s) continue;
+            const b = queryAllDeep(s).find((el) => isVis(el, 22, 22) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
+            if (b) return b;
           }
           const compRect = activeComposer.getBoundingClientRect();
           const formRoot = activeComposer.closest('form') || activeComposer.parentElement?.parentElement || document;
-          const btns = Array.from(formRoot.querySelectorAll('button, [role="button"]')).filter((b) => {
+          const btns = queryAllDeep('button, [role="button"]', formRoot).filter((b) => {
             if (!isVis(b, 24, 24) || b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
             const r = b.getBoundingClientRect();
             return Math.abs(r.top - compRect.top) < 220 && r.left >= compRect.left;
           });
           btns.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
-          return btns[0] || findClickByRegex(/^(generate|create|send|submit|arrow_forward)$/i);
+          return btns[0] || findClickByRegex(/(?:generate|create|send|submit|arrow_forward)/i, document, 48);
         };
 
         let submitBtn = null;
